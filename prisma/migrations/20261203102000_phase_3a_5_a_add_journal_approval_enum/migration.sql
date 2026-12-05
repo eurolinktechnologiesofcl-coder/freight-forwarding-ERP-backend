@@ -1,0 +1,1 @@
+ALTER TYPE "ApprovalEntityType" ADD VALUE 'JOURNAL_ENTRY';

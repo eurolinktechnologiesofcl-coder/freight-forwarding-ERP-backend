@@ -1,0 +1,314 @@
+import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
+import bcrypt from 'bcrypt';
+import crypto from 'node:crypto';
+import { PrismaService } from '../database/prisma.service.js';
+import { LoginDto } from './dto/login.dto.js';
+import { RefreshTokenDto } from './dto/refresh-token.dto.js';
+
+export interface LoginResponse {
+  accessToken: string;
+  refreshToken: string;
+  user: {
+    id: string;
+    name: string;
+    email: string;
+    roles: string[];
+  };
+}
+
+export interface RefreshResponse {
+  accessToken: string;
+  refreshToken: string;
+}
+
+export interface LogoutResponse {
+  message: string;
+}
+
+type RefreshTxResult =
+  | { status: 'NOT_FOUND' }
+  | { status: 'REUSE_DETECTED'; familyId: string }
+  | { status: 'EXPIRED'; tokenId: string }
+  | { status: 'INACTIVE_USER' }
+  | {
+      status: 'ROTATED';
+      userId: string;
+      email: string;
+      roles: string[];
+      refreshToken: string;
+    };
+
+const DURATION_UNITS_MS: Record<string, number> = {
+  s: 1000,
+  m: 60 * 1000,
+  h: 60 * 60 * 1000,
+  d: 24 * 60 * 60 * 1000,
+};
+
+function parseDurationToMs(raw: string): number {
+  const trimmed = raw.trim();
+  const match = /^(\d+)([smhd])$/i.exec(trimmed);
+  if (!match) {
+    throw new Error(
+      `Invalid duration format "${raw}". Expected values like 15m, 12h, or 7d.`,
+    );
+  }
+  const amount = Number.parseInt(match[1], 10);
+  const unit = match[2].toLowerCase();
+  return amount * DURATION_UNITS_MS[unit];
+}
+
+@Injectable()
+export class AuthService {
+  private readonly refreshSecret: string;
+  private readonly refreshExpiresInMs: number;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly jwtService: JwtService,
+    configService: ConfigService,
+  ) {
+    const accessSecret = configService.get<string>('JWT_ACCESS_SECRET');
+    if (!accessSecret) {
+      throw new Error('JWT_ACCESS_SECRET environment variable is required.');
+    }
+
+    const refreshSecret = configService.get<string>('JWT_REFRESH_SECRET');
+    if (!refreshSecret) {
+      throw new Error('JWT_REFRESH_SECRET environment variable is required.');
+    }
+
+    const refreshExpiresIn =
+      configService.get<string>('JWT_REFRESH_EXPIRES_IN') ?? '7d';
+
+    this.refreshSecret = refreshSecret;
+    this.refreshExpiresInMs = parseDurationToMs(refreshExpiresIn);
+  }
+
+  async login(loginDto: LoginDto): Promise<LoginResponse> {
+    const user = await this.prisma.user.findUnique({
+      where: { email: loginDto.email },
+      include: {
+        userRoles: {
+          include: {
+            role: {
+              select: { name: true },
+            },
+          },
+        },
+      },
+    });
+
+    if (!user) {
+      throw new UnauthorizedException('Invalid email or password');
+    }
+
+    const isPasswordValid = await bcrypt.compare(
+      loginDto.password,
+      user.passwordHash,
+    );
+
+    if (!isPasswordValid) {
+      throw new UnauthorizedException('Invalid email or password');
+    }
+
+    if (!user.isActive) {
+      throw new UnauthorizedException('Account is inactive');
+    }
+
+    const roles = user.userRoles.map((userRole) => userRole.role.name);
+
+    const accessToken = await this.jwtService.signAsync({
+      sub: user.id,
+      email: user.email,
+      roles,
+    });
+
+    const refreshToken = this.generateRawRefreshToken();
+    const tokenHash = this.hashRefreshToken(refreshToken);
+    const familyId = crypto.randomUUID();
+    const expiresAt = new Date(Date.now() + this.refreshExpiresInMs);
+
+    await this.prisma.refreshToken.create({
+      data: {
+        userId: user.id,
+        tokenHash,
+        familyId,
+        expiresAt,
+      },
+    });
+
+    return {
+      accessToken,
+      refreshToken,
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        roles,
+      },
+    };
+  }
+
+  async refresh(refreshTokenDto: RefreshTokenDto): Promise<RefreshResponse> {
+    const tokenHash = this.hashRefreshToken(refreshTokenDto.refreshToken);
+    const now = new Date();
+
+    const txResult = await this.prisma.$transaction(
+      async (tx): Promise<RefreshTxResult> => {
+        const existingToken = await tx.refreshToken.findUnique({
+          where: { tokenHash },
+          include: {
+            user: {
+              select: {
+                id: true,
+                email: true,
+                isActive: true,
+                userRoles: {
+                  select: {
+                    role: {
+                      select: { name: true },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        });
+
+        if (!existingToken) {
+          return { status: 'NOT_FOUND' };
+        }
+
+        // Reuse detection: a previously revoked/rotated token was presented again.
+        if (existingToken.revokedAt !== null) {
+          return {
+            status: 'REUSE_DETECTED',
+            familyId: existingToken.familyId,
+          };
+        }
+
+        if (existingToken.expiresAt <= now) {
+          return { status: 'EXPIRED', tokenId: existingToken.id };
+        }
+
+        if (!existingToken.user || !existingToken.user.isActive) {
+          return { status: 'INACTIVE_USER' };
+        }
+
+        // Atomic conditional revocation prevents concurrent double-rotation.
+        const revoked = await tx.refreshToken.updateMany({
+          where: {
+            id: existingToken.id,
+            revokedAt: null,
+          },
+          data: {
+            revokedAt: now,
+            lastUsedAt: now,
+          },
+        });
+
+        if (revoked.count !== 1) {
+          return {
+            status: 'REUSE_DETECTED',
+            familyId: existingToken.familyId,
+          };
+        }
+
+        const newRefreshToken = this.generateRawRefreshToken();
+        const newTokenHash = this.hashRefreshToken(newRefreshToken);
+        const newExpiresAt = new Date(now.getTime() + this.refreshExpiresInMs);
+
+        await tx.refreshToken.create({
+          data: {
+            userId: existingToken.user.id,
+            tokenHash: newTokenHash,
+            familyId: existingToken.familyId,
+            expiresAt: newExpiresAt,
+          },
+        });
+
+        return {
+          status: 'ROTATED',
+          userId: existingToken.user.id,
+          email: existingToken.user.email,
+          roles: existingToken.user.userRoles.map((ur) => ur.role.name),
+          refreshToken: newRefreshToken,
+        };
+      },
+    );
+
+    if (txResult.status === 'NOT_FOUND') {
+      throw new UnauthorizedException('Invalid refresh token');
+    }
+
+    if (txResult.status === 'REUSE_DETECTED') {
+      await this.prisma.refreshToken.updateMany({
+        where: {
+          familyId: txResult.familyId,
+          revokedAt: null,
+        },
+        data: { revokedAt: now },
+      });
+      throw new UnauthorizedException('Invalid refresh token');
+    }
+
+    if (txResult.status === 'EXPIRED') {
+      await this.prisma.refreshToken.updateMany({
+        where: {
+          id: txResult.tokenId,
+          revokedAt: null,
+        },
+        data: {
+          revokedAt: now,
+          lastUsedAt: now,
+        },
+      });
+      throw new UnauthorizedException('Invalid refresh token');
+    }
+
+    if (txResult.status === 'INACTIVE_USER') {
+      throw new UnauthorizedException('Account is inactive');
+    }
+
+    const accessToken = await this.jwtService.signAsync({
+      sub: txResult.userId,
+      email: txResult.email,
+      roles: txResult.roles,
+    });
+
+    return {
+      accessToken,
+      refreshToken: txResult.refreshToken,
+    };
+  }
+
+  async logout(refreshTokenDto: RefreshTokenDto): Promise<LogoutResponse> {
+    const tokenHash = this.hashRefreshToken(refreshTokenDto.refreshToken);
+
+    await this.prisma.refreshToken.updateMany({
+      where: {
+        tokenHash,
+        revokedAt: null,
+      },
+      data: {
+        revokedAt: new Date(),
+      },
+    });
+
+    return { message: 'Logged out successfully' };
+  }
+
+  private generateRawRefreshToken(): string {
+    return crypto.randomBytes(48).toString('base64url');
+  }
+
+  private hashRefreshToken(rawToken: string): string {
+    return crypto
+      .createHmac('sha256', this.refreshSecret)
+      .update(rawToken)
+      .digest('hex');
+  }
+}

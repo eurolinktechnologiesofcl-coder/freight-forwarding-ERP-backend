@@ -1,0 +1,2727 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
+// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// Identity, RBAC & Audit Foundation
+// ============================================================================
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  name         String   @db.VarChar(150)
+  email        String   @unique @db.VarChar(255)
+  passwordHash String   @map("password_hash") @db.VarChar(255)
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  userRoles                    UserRole[]
+  auditLogs                    AuditLog[]
+  refreshTokens                RefreshToken[]
+  createdExchangeRates         ExchangeRate[]
+  updatedSystemSettings        SystemSetting[]
+  updatedAccountingConfigs     AccountingConfig[]
+  closedAccountingPeriods      AccountingPeriod[]       @relation("AccountingPeriodClosedBy")
+  reopenedAccountingPeriods    AccountingPeriod[]       @relation("AccountingPeriodReopenedBy")
+  createdCustomers             Customer[]               @relation("CustomerCreatedBy")
+  holdCreditProfiles           CustomerCreditProfile[]  @relation("CreditProfileHoldBy")
+  releasedCreditProfiles       CustomerCreditProfile[]  @relation("CreditProfileReleasedBy")
+  updatedCreditProfiles        CustomerCreditProfile[]  @relation("CreditProfileUpdatedBy")
+  createdVendors               Vendor[]                 @relation("VendorCreatedBy")
+  createdVendorRateCards       VendorRateCard[]         @relation("VendorRateCardCreatedBy")
+  createdAgents                Agent[]                  @relation("AgentCreatedBy")
+  assignedLeads                Lead[]                   @relation("LeadAssignedTo")
+  createdLeads                 Lead[]                   @relation("LeadCreatedBy")
+  leadEmailAlerts              LeadEmailLog[]           @relation("LeadEmailInternalUser")
+  assignedEnquiries            SalesEnquiry[]           @relation("EnquiryAssignedTo")
+  createdEnquiries             SalesEnquiry[]           @relation("EnquiryCreatedBy")
+  createdRateRequests          VendorRateRequest[]      @relation("RateRequestCreatedBy")
+  recordedRateResponses        VendorRateResponse[]     @relation("RateResponseRecordedBy")
+  createdCostings              Costing[]                @relation("CostingCreatedBy")
+  createdCostingVersions       CostingVersion[]         @relation("CostingVersionCreatedBy")
+  approvedCostingVersions      CostingVersion[]         @relation("CostingVersionApprovedBy")
+  createdQuotations            Quotation[]              @relation("QuotationCreatedBy")
+  createdQuotationVersions     QuotationVersion[]       @relation("QuotationVersionCreatedBy")
+  approvedQuotationVersions    QuotationVersion[]       @relation("QuotationVersionApprovedBy")
+  assignedQuotationFollowUps   QuotationFollowUp[]      @relation("QuotationFollowUpAssignedTo")
+  requestedApprovals           ApprovalRequest[]        @relation("ApprovalRequestRequestedBy")
+  actedApprovalSteps           ApprovalRequestStep[]    @relation("ApprovalStepActedBy")
+  approvalActions              ApprovalAction[]         @relation("ApprovalActionActor")
+  createdBookings              Booking[]                @relation("BookingCreatedBy")
+  assignedJobs                 Job[]                    @relation("JobAssignedTo")
+  createdJobs                  Job[]                    @relation("JobCreatedBy")
+  closedJobs                   Job[]                    @relation("JobClosedBy")
+  createdCarrierBookings       CarrierBooking[]         @relation("CarrierBookingCreatedBy")
+  createdJobTransports         JobTransport[]           @relation("JobTransportCreatedBy")
+  createdJobAdditionalCosts    JobAdditionalCost[]      @relation("JobAdditionalCostCreatedBy")
+  checkedCreditChecks          CustomerCreditCheck[]    @relation("CreditCheckCheckedBy")
+  releasedCreditHolds          CreditHoldRelease[]      @relation("CreditHoldReleasedBy")
+  requestedJobReopens          JobReopenLog[]           @relation("JobReopenRequestedBy")
+  approvedJobReopens           JobReopenLog[]           @relation("JobReopenApprovedBy")
+  reopenedJobs                 JobReopenLog[]           @relation("JobReopenReopenedBy")
+  checklistRulesCreated        DocumentChecklistRule[]  @relation("ChecklistRuleCreatedBy")
+  documentsCreated             Document[]               @relation("DocumentCreatedBy")
+  documentVersionsUploaded     DocumentVersion[]        @relation("DocumentVersionUploadedBy")
+  documentVersionsVerified     DocumentVersion[]        @relation("DocumentVersionVerifiedBy")
+  waiversRequested             JobDocumentChecklist[]   @relation("ChecklistWaiverRequestedBy")
+  waiversApproved              JobDocumentChecklist[]   @relation("ChecklistWaiverApprovedBy")
+  waiverLogsActed              JobDocumentWaiverLog[]   @relation("WaiverLogActedBy")
+  jobMilestonesCreated         JobMilestone[]           @relation("JobMilestoneCreatedBy")
+  jobMilestonesUpdated         JobMilestone[]           @relation("JobMilestoneUpdatedBy")
+  milestoneHistoriesChanged    JobMilestoneHistory[]    @relation("MilestoneHistoryChangedBy")
+  podsUploaded                 ProofOfDelivery[]        @relation("PodUploadedBy")
+  podsVerified                 ProofOfDelivery[]        @relation("PodVerifiedBy")
+  podHistoriesActed            PodVerificationHistory[] @relation("PodHistoryActedBy")
+  createdJournalEntries        JournalEntry[]           @relation("JournalEntryCreatedBy")
+  postedJournalEntries         JournalEntry[]           @relation("JournalEntryPostedBy")
+  voidedJournalEntries         JournalEntry[]           @relation("JournalEntryVoidedBy")
+  customerNotificationsCreated CustomerNotification[]   @relation("CustomerNotificationCreatedBy")
+  createdApBills               ApBill[]                 @relation("ApBillCreatedBy")
+  updatedApBills               ApBill[]                 @relation("ApBillUpdatedBy")
+  submittedApBills             ApBill[]                 @relation("ApBillSubmittedBy")
+  approvedApBills              ApBill[]                 @relation("ApBillApprovedBy")
+  postedApBills                ApBill[]                 @relation("ApBillPostedBy")
+  reversedApBills              ApBill[]                 @relation("ApBillReversedBy")
+  createdApPayments            ApPayment[]              @relation("ApPaymentCreatedBy")
+  updatedApPayments            ApPayment[]              @relation("ApPaymentUpdatedBy")
+  submittedApPayments          ApPayment[]              @relation("ApPaymentSubmittedBy")
+  approvedApPayments           ApPayment[]              @relation("ApPaymentApprovedBy")
+  postedApPayments             ApPayment[]              @relation("ApPaymentPostedBy")
+  reversedApPayments           ApPayment[]              @relation("ApPaymentReversedBy")
+  createdApBatches             ApPaymentBatch[]         @relation("ApBatchCreatedBy")
+  approvedApBatches            ApPaymentBatch[]         @relation("ApBatchApprovedBy")
+  executedApBatches            ApPaymentBatch[]         @relation("ApBatchExecutedBy")
+
+  @@index([isActive])
+  @@map("users")
+}
+
+model Role {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique @db.VarChar(100)
+  description String?  @db.Text
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  userRoles            UserRole[]
+  rolePermissions      RolePermission[]
+  approvalPolicySteps  ApprovalPolicyStep[]
+  approvalRequestSteps ApprovalRequestStep[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String  @id @default(uuid()) @db.Uuid
+  name        String  @unique @db.VarChar(120)
+  description String? @db.Text
+
+  rolePermissions RolePermission[]
+
+  @@map("permissions")
+}
+
+model UserRole {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  roleId    String   @map("role_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, roleId])
+  @@index([userId])
+  @@index([roleId])
+  @@map("user_roles")
+}
+
+model RolePermission {
+  id           String   @id @default(uuid()) @db.Uuid
+  roleId       String   @map("role_id") @db.Uuid
+  permissionId String   @map("permission_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+  @@index([roleId])
+  @@index([permissionId])
+  @@map("role_permissions")
+}
+
+model AuditLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String?  @map("user_id") @db.Uuid
+  action      String   @db.VarChar(100)
+  module      String   @db.VarChar(100)
+  description String?  @db.Text
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([module])
+  @@index([action])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+model RefreshToken {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @map("user_id") @db.Uuid
+  tokenHash  String    @unique @map("token_hash") @db.VarChar(255)
+  familyId   String    @map("family_id") @db.Uuid
+  expiresAt  DateTime  @map("expires_at")
+  revokedAt  DateTime? @map("revoked_at")
+  lastUsedAt DateTime? @map("last_used_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+  @@index([expiresAt])
+  @@index([revokedAt])
+  @@map("refresh_tokens")
+}
+
+// ============================================================================
+// Phase 1A: Foundational Master Data
+// ============================================================================
+
+enum TaxScope {
+  PER_CHARGE_CODE
+  PER_DOCUMENT
+}
+
+enum PortType {
+  SEA
+  AIR
+  INLAND
+}
+
+enum CarrierType {
+  OCEAN
+  AIR
+  ROAD
+  RAIL
+}
+
+enum ChargeCategory {
+  FREIGHT
+  HANDLING
+  CUSTOMS
+  DOCUMENTATION
+  TRANSPORT
+  SURCHARGE
+  OTHER
+}
+
+model Country {
+  id        String   @id @default(uuid()) @db.Uuid
+  code      String   @unique @db.VarChar(10)
+  name      String   @unique @db.VarChar(120)
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  states                 State[]
+  ports                  Port[]
+  branches               Branch[]
+  customers              Customer[]
+  vendors                Vendor[]
+  agentCoverages         AgentCoverage[]
+  leads                  Lead[]
+  documentChecklistRules DocumentChecklistRule[]
+
+  @@index([isActive])
+  @@map("countries")
+}
+
+model State {
+  id        String   @id @default(uuid()) @db.Uuid
+  countryId String   @map("country_id") @db.Uuid
+  code      String?  @db.VarChar(20)
+  name      String   @db.VarChar(120)
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  country        Country         @relation(fields: [countryId], references: [id], onDelete: Restrict)
+  cities         City[]
+  customers      Customer[]
+  vendors        Vendor[]
+  agentCoverages AgentCoverage[]
+  leads          Lead[]
+
+  @@unique([countryId, name])
+  @@index([countryId, isActive])
+  @@map("states")
+}
+
+model City {
+  id        String   @id @default(uuid()) @db.Uuid
+  stateId   String   @map("state_id") @db.Uuid
+  name      String   @db.VarChar(120)
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  state          State           @relation(fields: [stateId], references: [id], onDelete: Restrict)
+  ports          Port[]
+  branches       Branch[]
+  customers      Customer[]
+  vendors        Vendor[]
+  agentCoverages AgentCoverage[]
+  leads          Lead[]
+
+  @@unique([stateId, name])
+  @@index([stateId, isActive])
+  @@map("cities")
+}
+
+model Branch {
+  id        String   @id @default(uuid()) @db.Uuid
+  code      String   @unique @db.VarChar(30)
+  name      String   @db.VarChar(150)
+  countryId String?  @map("country_id") @db.Uuid
+  cityId    String?  @map("city_id") @db.Uuid
+  address   String?  @db.Text
+  phone     String?  @db.VarChar(50)
+  email     String?  @db.VarChar(255)
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  country  Country?       @relation(fields: [countryId], references: [id], onDelete: Restrict)
+  city     City?          @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  bookings Booking[]
+  jobs     Job[]
+  journals JournalEntry[]
+
+  @@index([isActive])
+  @@map("branches")
+}
+
+model Department {
+  id        String   @id @default(uuid()) @db.Uuid
+  code      String   @unique @db.VarChar(30)
+  name      String   @unique @db.VarChar(120)
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([isActive])
+  @@map("departments")
+}
+
+model Designation {
+  id        String   @id @default(uuid()) @db.Uuid
+  code      String   @unique @db.VarChar(30)
+  name      String   @unique @db.VarChar(120)
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([isActive])
+  @@map("designations")
+}
+
+model Currency {
+  id            String   @id @default(uuid()) @db.Uuid
+  code          String   @unique @db.VarChar(10)
+  name          String   @db.VarChar(100)
+  symbol        String?  @db.VarChar(10)
+  decimalPlaces Int      @default(2) @map("decimal_places")
+  isBase        Boolean  @default(false) @map("is_base")
+  isActive      Boolean  @default(true) @map("is_active")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  exchangeRatesFrom      ExchangeRate[]             @relation("ExchangeRateFromCurrency")
+  exchangeRatesTo        ExchangeRate[]             @relation("ExchangeRateToCurrency")
+  accountingConfigs      AccountingConfig[]
+  customers              Customer[]
+  customerCreditProfiles CustomerCreditProfile[]
+  vendors                Vendor[]
+  vendorCurrencies       VendorCurrency[]
+  vendorRateCards        VendorRateCard[]
+  rateResponses          VendorRateResponse[]
+  rateResponseLines      VendorRateResponseLine[]
+  costingVersions        CostingVersion[]
+  costingLines           CostingLine[]
+  quotationVersions      QuotationVersion[]
+  approvalPolicies       ApprovalPolicy[]
+  approvalRequests       ApprovalRequest[]
+  jobs                   Job[]
+  jobBudgetLines         JobBudgetLine[]
+  carrierBookings        CarrierBooking[]
+  jobAdditionalCosts     JobAdditionalCost[]
+  creditChecks           CustomerCreditCheck[]
+  creditCheckOrigLines   CustomerCreditCheckLine[]  @relation("CreditCheckLineOrigCurrency")
+  creditCheckTargetLines CustomerCreditCheckLine[]  @relation("CreditCheckLineTargetCurrency")
+  fxLegFromCurrencies    CustomerCreditCheckFxLeg[] @relation("FxLegFromCurrency")
+  fxLegToCurrencies      CustomerCreditCheckFxLeg[] @relation("FxLegToCurrency")
+  journalEntries         JournalEntry[]             @relation("JournalEntryCurrency")
+  baseJournalEntries     JournalEntry[]             @relation("JournalEntryBaseCurrency")
+  apBills                ApBill[]                   @relation("ApBillCurrency")
+  baseApBills            ApBill[]                   @relation("ApBillBaseCurrency")
+  apPayments             ApPayment[]                @relation("ApPaymentCurrency")
+  baseApPayments         ApPayment[]                @relation("ApPaymentBaseCurrency")
+  apPaymentBatchItems    ApPaymentBatchItem[]
+
+  @@index([isActive])
+  @@map("currencies")
+}
+
+model ExchangeRate {
+  id             String    @id @default(uuid()) @db.Uuid
+  fromCurrencyId String    @map("from_currency_id") @db.Uuid
+  toCurrencyId   String    @map("to_currency_id") @db.Uuid
+  rate           Decimal   @db.Decimal(18, 6)
+  effectiveFrom  DateTime  @map("effective_from")
+  effectiveTo    DateTime? @map("effective_to")
+  source         String?   @db.VarChar(100)
+  createdById    String?   @map("created_by_id") @db.Uuid
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  fromCurrency Currency                   @relation("ExchangeRateFromCurrency", fields: [fromCurrencyId], references: [id], onDelete: Restrict)
+  toCurrency   Currency                   @relation("ExchangeRateToCurrency", fields: [toCurrencyId], references: [id], onDelete: Restrict)
+  createdBy    User?                      @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  creditFxLegs CustomerCreditCheckFxLeg[]
+  journals     JournalEntry[]
+
+  @@unique([fromCurrencyId, toCurrencyId, effectiveFrom])
+  @@index([fromCurrencyId, toCurrencyId])
+  @@index([effectiveFrom])
+  @@map("exchange_rates")
+}
+
+model TaxType {
+  id              String   @id @default(uuid()) @db.Uuid
+  code            String   @unique @db.VarChar(30)
+  name            String   @db.VarChar(120)
+  percentage      Decimal  @db.Decimal(6, 3)
+  scope           TaxScope @default(PER_CHARGE_CODE)
+  ledgerAccountId String?  @map("ledger_account_id") @db.Uuid
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  ledgerAccount     ChartOfAccount?    @relation("TaxTypeLedgerAccount", fields: [ledgerAccountId], references: [id], onDelete: Restrict)
+  chargeCodes       ChargeCode[]
+  quotationLines    QuotationLine[]
+  journalEntryLines JournalEntryLine[]
+  apBillLines       ApBillLine[]
+
+  @@index([isActive])
+  @@map("tax_types")
+}
+
+model Port {
+  id        String   @id @default(uuid()) @db.Uuid
+  code      String   @unique @db.VarChar(20)
+  name      String   @db.VarChar(150)
+  portType  PortType @map("port_type")
+  countryId String   @map("country_id") @db.Uuid
+  cityId    String?  @map("city_id") @db.Uuid
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  country                    Country                 @relation(fields: [countryId], references: [id], onDelete: Restrict)
+  city                       City?                   @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  originVendorRateCards      VendorRateCard[]        @relation("VendorRateCardOriginPort")
+  destinationVendorRateCards VendorRateCard[]        @relation("VendorRateCardDestinationPort")
+  originEnquiries            SalesEnquiry[]          @relation("EnquiryOriginPort")
+  destinationEnquiries       SalesEnquiry[]          @relation("EnquiryDestinationPort")
+  originRateRequests         VendorRateRequest[]     @relation("RateRequestOriginPort")
+  destinationRateRequests    VendorRateRequest[]     @relation("RateRequestDestinationPort")
+  originBookings             Booking[]               @relation("BookingOriginPort")
+  destinationBookings        Booking[]               @relation("BookingDestinationPort")
+  originJobs                 Job[]                   @relation("JobOriginPort")
+  destinationJobs            Job[]                   @relation("JobDestinationPort")
+  documentChecklistRules     DocumentChecklistRule[]
+
+  @@index([countryId, portType])
+  @@index([isActive])
+  @@map("ports")
+}
+
+model Incoterm {
+  id          String   @id @default(uuid()) @db.Uuid
+  code        String   @unique @db.VarChar(10)
+  name        String   @db.VarChar(120)
+  description String?  @db.Text
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  enquiries SalesEnquiry[]
+  bookings  Booking[]
+
+  @@index([isActive])
+  @@map("incoterms")
+}
+
+model ContainerType {
+  id         String   @id @default(uuid()) @db.Uuid
+  code       String   @unique @db.VarChar(20)
+  name       String   @db.VarChar(120)
+  lengthFeet Int?     @map("length_feet")
+  isActive   Boolean  @default(true) @map("is_active")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  vendorRateCards  VendorRateCard[]
+  rateRequestItems VendorRateRequestItem[]
+  jobTransports    JobTransport[]
+
+  @@index([isActive])
+  @@map("container_types")
+}
+
+model Carrier {
+  id             String      @id @default(uuid()) @db.Uuid
+  code           String      @unique @db.VarChar(30)
+  name           String      @db.VarChar(150)
+  carrierType    CarrierType @map("carrier_type")
+  scacOrIataCode String?     @map("scac_or_iata_code") @db.VarChar(20)
+  contactEmail   String?     @map("contact_email") @db.VarChar(255)
+  phone          String?     @db.VarChar(50)
+  isActive       Boolean     @default(true) @map("is_active")
+  createdAt      DateTime    @default(now()) @map("created_at")
+  updatedAt      DateTime    @updatedAt @map("updated_at")
+
+  carrierBookings CarrierBooking[]
+
+  @@index([carrierType, isActive])
+  @@map("carriers")
+}
+
+model ChargeCode {
+  id               String         @id @default(uuid()) @db.Uuid
+  code             String         @unique @db.VarChar(30)
+  name             String         @db.VarChar(150)
+  category         ChargeCategory
+  defaultTaxTypeId String?        @map("default_tax_type_id") @db.Uuid
+  revenueAccountId String?        @map("revenue_account_id") @db.Uuid
+  costAccountId    String?        @map("cost_account_id") @db.Uuid
+  isActive         Boolean        @default(true) @map("is_active")
+  createdAt        DateTime       @default(now()) @map("created_at")
+  updatedAt        DateTime       @updatedAt @map("updated_at")
+
+  defaultTaxType     TaxType?                 @relation(fields: [defaultTaxTypeId], references: [id], onDelete: Restrict)
+  revenueAccount     ChartOfAccount?          @relation("ChargeCodeRevenueAccount", fields: [revenueAccountId], references: [id], onDelete: Restrict)
+  costAccount        ChartOfAccount?          @relation("ChargeCodeCostAccount", fields: [costAccountId], references: [id], onDelete: Restrict)
+  vendorRateCards    VendorRateCard[]
+  rateRequestItems   VendorRateRequestItem[]
+  rateResponseLines  VendorRateResponseLine[]
+  costingLines       CostingLine[]
+  quotationLines     QuotationLine[]
+  jobBudgetLines     JobBudgetLine[]
+  jobAdditionalCosts JobAdditionalCost[]
+  journalEntryLines  JournalEntryLine[]
+  apBillLines        ApBillLine[]
+
+  @@index([category, isActive])
+  @@map("charge_codes")
+}
+
+model SystemSetting {
+  id          String   @id @default(uuid()) @db.Uuid
+  key         String   @unique @db.VarChar(120)
+  valueJson   Json     @map("value_json")
+  description String?  @db.Text
+  updatedById String?  @map("updated_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  updatedBy User? @relation(fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@map("system_settings")
+}
+
+// ============================================================================
+// Phase 1B: Accounting Foundation
+// ============================================================================
+
+enum AccountType {
+  ASSET
+  LIABILITY
+  EQUITY
+  REVENUE
+  EXPENSE
+}
+
+enum FiscalYearStatus {
+  OPEN
+  CLOSED
+}
+
+enum AccountingPeriodStatus {
+  OPEN
+  CLOSED
+}
+
+model ChartOfAccount {
+  id          String      @id @default(uuid()) @db.Uuid
+  accountCode String      @unique @map("account_code") @db.VarChar(30)
+  name        String      @db.VarChar(150)
+  accountType AccountType @map("account_type")
+  parentId    String?     @map("parent_id") @db.Uuid
+  isPosting   Boolean     @default(true) @map("is_posting")
+  isActive    Boolean     @default(true) @map("is_active")
+  createdAt   DateTime    @default(now()) @map("created_at")
+  updatedAt   DateTime    @updatedAt @map("updated_at")
+
+  parent                  ChartOfAccount?    @relation("ChartOfAccountHierarchy", fields: [parentId], references: [id], onDelete: Restrict)
+  children                ChartOfAccount[]   @relation("ChartOfAccountHierarchy")
+  revenueChargeCodes      ChargeCode[]       @relation("ChargeCodeRevenueAccount")
+  costChargeCodes         ChargeCode[]       @relation("ChargeCodeCostAccount")
+  taxTypes                TaxType[]          @relation("TaxTypeLedgerAccount")
+  arControlConfigs        AccountingConfig[] @relation("AccountingConfigArControl")
+  apControlConfigs        AccountingConfig[] @relation("AccountingConfigApControl")
+  fxGainLossConfigs       AccountingConfig[] @relation("AccountingConfigFxGainLoss")
+  retainedEarningsConfigs AccountingConfig[] @relation("AccountingConfigRetainedEarnings")
+  journalEntryLines       JournalEntryLine[]
+  apBillExpenseLines      ApBillLine[]         @relation("ApBillLineExpenseAccount")
+  apBillTaxLines          ApBillLine[]         @relation("ApBillLineTaxAccount")
+  apPaymentsBankGl        ApPayment[]          @relation("ApPaymentBankGlAccount")
+  apBatchItemsBankGl      ApPaymentBatchItem[] @relation("ApBatchItemBankGlAccount")
+
+  @@index([accountType, isActive])
+  @@index([parentId])
+  @@index([isPosting, isActive])
+  @@map("chart_of_accounts")
+}
+
+model AccountingConfig {
+  id                        String    @id @default(uuid()) @db.Uuid
+  baseCurrencyId            String    @map("base_currency_id") @db.Uuid
+  fiscalYearStartMonth      Int?      @map("fiscal_year_start_month")
+  arControlAccountId        String?   @map("ar_control_account_id") @db.Uuid
+  apControlAccountId        String?   @map("ap_control_account_id") @db.Uuid
+  fxGainLossAccountId       String?   @map("fx_gain_loss_account_id") @db.Uuid
+  retainedEarningsAccountId String?   @map("retained_earnings_account_id") @db.Uuid
+  isActive                  Boolean   @default(true) @map("is_active")
+  effectiveFrom             DateTime  @default(now()) @map("effective_from")
+  effectiveTo               DateTime? @map("effective_to")
+  updatedById               String?   @map("updated_by_id") @db.Uuid
+  createdAt                 DateTime  @default(now()) @map("created_at")
+  updatedAt                 DateTime  @updatedAt @map("updated_at")
+
+  baseCurrency            Currency        @relation(fields: [baseCurrencyId], references: [id], onDelete: Restrict)
+  arControlAccount        ChartOfAccount? @relation("AccountingConfigArControl", fields: [arControlAccountId], references: [id], onDelete: Restrict)
+  apControlAccount        ChartOfAccount? @relation("AccountingConfigApControl", fields: [apControlAccountId], references: [id], onDelete: Restrict)
+  fxGainLossAccount       ChartOfAccount? @relation("AccountingConfigFxGainLoss", fields: [fxGainLossAccountId], references: [id], onDelete: Restrict)
+  retainedEarningsAccount ChartOfAccount? @relation("AccountingConfigRetainedEarnings", fields: [retainedEarningsAccountId], references: [id], onDelete: Restrict)
+  updatedBy               User?           @relation(fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@index([isActive])
+  @@map("accounting_configs")
+}
+
+model FiscalYear {
+  id        String           @id @default(uuid()) @db.Uuid
+  code      String           @unique @db.VarChar(30)
+  name      String           @db.VarChar(120)
+  startDate DateTime         @map("start_date") @db.Date
+  endDate   DateTime         @map("end_date") @db.Date
+  status    FiscalYearStatus @default(OPEN)
+  createdAt DateTime         @default(now()) @map("created_at")
+  updatedAt DateTime         @updatedAt @map("updated_at")
+
+  periods        AccountingPeriod[]
+  journalEntries JournalEntry[]
+
+  @@index([status])
+  @@index([startDate, endDate])
+  @@map("fiscal_years")
+}
+
+model AccountingPeriod {
+  id           String                 @id @default(uuid()) @db.Uuid
+  fiscalYearId String                 @map("fiscal_year_id") @db.Uuid
+  periodCode   String                 @unique @map("period_code") @db.VarChar(30)
+  name         String                 @db.VarChar(120)
+  startDate    DateTime               @map("start_date") @db.Date
+  endDate      DateTime               @map("end_date") @db.Date
+  status       AccountingPeriodStatus @default(OPEN)
+  closedById   String?                @map("closed_by_id") @db.Uuid
+  closedAt     DateTime?              @map("closed_at")
+  reopenedById   String?                @map("reopened_by_id") @db.Uuid
+  reopenedAt     DateTime?              @map("reopened_at")
+  reopenedReason String?                @map("reopened_reason") @db.Text
+  createdAt    DateTime               @default(now()) @map("created_at")
+  updatedAt    DateTime               @updatedAt @map("updated_at")
+
+  fiscalYear     FiscalYear     @relation(fields: [fiscalYearId], references: [id], onDelete: Restrict)
+  closedBy       User?          @relation("AccountingPeriodClosedBy", fields: [closedById], references: [id], onDelete: SetNull)
+  reopenedBy     User?          @relation("AccountingPeriodReopenedBy", fields: [reopenedById], references: [id], onDelete: SetNull)
+  journalEntries JournalEntry[]
+
+  @@unique([fiscalYearId, name])
+  @@unique([id, fiscalYearId])
+  @@index([fiscalYearId, status])
+  @@index([startDate, endDate])
+  @@map("accounting_periods")
+}
+
+// ============================================================================
+// Phase 1C: Party and Operational Master Data
+// ============================================================================
+
+enum VendorType {
+  CARRIER
+  TRANSPORTER
+  CUSTOMS_BROKER
+  WAREHOUSE
+  SHIPPING_LINE
+  AIRLINE
+  AGENT
+  OTHER
+}
+
+enum TransportMode {
+  SEA
+  AIR
+  ROAD
+  RAIL
+  MULTIMODAL
+}
+
+enum NotificationChannel {
+  EMAIL
+}
+
+model Customer {
+  id                String   @id @default(uuid()) @db.Uuid
+  code              String   @unique @db.VarChar(30)
+  name              String   @db.VarChar(200)
+  contactPerson     String?  @map("contact_person") @db.VarChar(150)
+  email             String?  @db.VarChar(255)
+  phone             String?  @db.VarChar(50)
+  billingAddress    String?  @map("billing_address") @db.Text
+  countryId         String?  @map("country_id") @db.Uuid
+  stateId           String?  @map("state_id") @db.Uuid
+  cityId            String?  @map("city_id") @db.Uuid
+  taxRegistrationNo String?  @map("tax_registration_no") @db.VarChar(100)
+  defaultCurrencyId String?  @map("default_currency_id") @db.Uuid
+  paymentTermsDays  Int?     @map("payment_terms_days")
+  isActive          Boolean  @default(true) @map("is_active")
+  createdById       String?  @map("created_by_id") @db.Uuid
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  country         Country?               @relation(fields: [countryId], references: [id], onDelete: Restrict)
+  state           State?                 @relation(fields: [stateId], references: [id], onDelete: Restrict)
+  city            City?                  @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  defaultCurrency Currency?              @relation(fields: [defaultCurrencyId], references: [id], onDelete: Restrict)
+  createdBy       User?                  @relation("CustomerCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  creditProfile   CustomerCreditProfile?
+  enquiries       SalesEnquiry[]
+  quotations      Quotation[]
+  bookings        Booking[]
+  jobs            Job[]
+  creditChecks    CustomerCreditCheck[]
+  creditReleases    CreditHoldRelease[]
+  notifications     CustomerNotification[]
+  journalEntryLines JournalEntryLine[]
+
+  @@index([name])
+  @@index([isActive])
+  @@index([countryId])
+  @@map("customers")
+}
+
+model CustomerCreditProfile {
+  id               String    @id @default(uuid()) @db.Uuid
+  customerId       String    @unique @map("customer_id") @db.Uuid
+  currencyId       String    @map("currency_id") @db.Uuid
+  creditLimit      Decimal   @default(0) @map("credit_limit") @db.Decimal(18, 4)
+  paymentTermsDays Int?      @map("payment_terms_days")
+  isOnHold         Boolean   @default(false) @map("is_on_hold")
+  holdReason       String?   @map("hold_reason") @db.Text
+  holdAt           DateTime? @map("hold_at")
+  holdById         String?   @map("hold_by_id") @db.Uuid
+  releasedAt       DateTime? @map("released_at")
+  releasedById     String?   @map("released_by_id") @db.Uuid
+  updatedById      String?   @map("updated_by_id") @db.Uuid
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  customer   Customer @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  currency   Currency @relation(fields: [currencyId], references: [id], onDelete: Restrict)
+  holdBy     User?    @relation("CreditProfileHoldBy", fields: [holdById], references: [id], onDelete: SetNull)
+  releasedBy User?    @relation("CreditProfileReleasedBy", fields: [releasedById], references: [id], onDelete: SetNull)
+  updatedBy  User?    @relation("CreditProfileUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@index([isOnHold])
+  @@map("customer_credit_profiles")
+}
+
+model Vendor {
+  id                String     @id @default(uuid()) @db.Uuid
+  code              String     @unique @db.VarChar(30)
+  name              String     @db.VarChar(200)
+  vendorType        VendorType @default(OTHER) @map("vendor_type")
+  contactPerson     String?    @map("contact_person") @db.VarChar(150)
+  email             String?    @db.VarChar(255)
+  phone             String?    @db.VarChar(50)
+  address           String?    @db.Text
+  countryId         String?    @map("country_id") @db.Uuid
+  stateId           String?    @map("state_id") @db.Uuid
+  cityId            String?    @map("city_id") @db.Uuid
+  taxRegistrationNo String?    @map("tax_registration_no") @db.VarChar(100)
+  defaultCurrencyId String?    @map("default_currency_id") @db.Uuid
+  paymentTermsDays  Int?       @map("payment_terms_days")
+  isActive          Boolean    @default(true) @map("is_active")
+  createdById       String?    @map("created_by_id") @db.Uuid
+  createdAt         DateTime   @default(now()) @map("created_at")
+  updatedAt         DateTime   @updatedAt @map("updated_at")
+
+  country               Country?                     @relation(fields: [countryId], references: [id], onDelete: Restrict)
+  state                 State?                       @relation(fields: [stateId], references: [id], onDelete: Restrict)
+  city                  City?                        @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  defaultCurrency       Currency?                    @relation(fields: [defaultCurrencyId], references: [id], onDelete: Restrict)
+  createdBy             User?                        @relation("VendorCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  rateCards             VendorRateCard[]
+  currencies            VendorCurrency[]
+  rateRequestRecipients VendorRateRequestRecipient[]
+  costingLines          CostingLine[]
+  jobTransports         JobTransport[]
+  jobAdditionalCosts    JobAdditionalCost[]
+  journalEntryLines     JournalEntryLine[]
+  apBills               ApBill[]
+  apPayments            ApPayment[]
+  apPaymentBatchItems   ApPaymentBatchItem[]
+
+  @@index([name])
+  @@index([vendorType, isActive])
+  @@map("vendors")
+}
+
+model VendorCurrency {
+  id         String   @id @default(uuid()) @db.Uuid
+  vendorId   String   @map("vendor_id") @db.Uuid
+  currencyId String   @map("currency_id") @db.Uuid
+  isDefault  Boolean  @default(false) @map("is_default")
+  isActive   Boolean  @default(true) @map("is_active")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  vendor   Vendor   @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  currency Currency @relation(fields: [currencyId], references: [id], onDelete: Restrict)
+
+  @@unique([vendorId, currencyId])
+  @@index([vendorId, isActive])
+  @@index([currencyId])
+  @@map("vendor_currencies")
+}
+
+model VendorRateCard {
+  id                String         @id @default(uuid()) @db.Uuid
+  vendorId          String         @map("vendor_id") @db.Uuid
+  chargeCodeId      String         @map("charge_code_id") @db.Uuid
+  currencyId        String         @map("currency_id") @db.Uuid
+  originPortId      String?        @map("origin_port_id") @db.Uuid
+  destinationPortId String?        @map("destination_port_id") @db.Uuid
+  mode              TransportMode?
+  containerTypeId   String?        @map("container_type_id") @db.Uuid
+  rate              Decimal        @db.Decimal(18, 4)
+  validFrom         DateTime       @map("valid_from") @db.Date
+  validTo           DateTime?      @map("valid_to") @db.Date
+  notes             String?        @db.Text
+  isActive          Boolean        @default(true) @map("is_active")
+  createdById       String?        @map("created_by_id") @db.Uuid
+  createdAt         DateTime       @default(now()) @map("created_at")
+  updatedAt         DateTime       @updatedAt @map("updated_at")
+
+  vendor          Vendor         @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  chargeCode      ChargeCode     @relation(fields: [chargeCodeId], references: [id], onDelete: Restrict)
+  currency        Currency       @relation(fields: [currencyId], references: [id], onDelete: Restrict)
+  originPort      Port?          @relation("VendorRateCardOriginPort", fields: [originPortId], references: [id], onDelete: Restrict)
+  destinationPort Port?          @relation("VendorRateCardDestinationPort", fields: [destinationPortId], references: [id], onDelete: Restrict)
+  containerType   ContainerType? @relation(fields: [containerTypeId], references: [id], onDelete: Restrict)
+  createdBy       User?          @relation("VendorRateCardCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([vendorId, chargeCodeId, isActive])
+  @@index([originPortId, destinationPortId])
+  @@index([validFrom, validTo])
+  @@map("vendor_rate_cards")
+}
+
+model Agent {
+  id            String   @id @default(uuid()) @db.Uuid
+  code          String   @unique @db.VarChar(30)
+  name          String   @db.VarChar(200)
+  companyName   String?  @map("company_name") @db.VarChar(200)
+  contactPerson String?  @map("contact_person") @db.VarChar(150)
+  phone         String?  @db.VarChar(50)
+  notes         String?  @db.Text
+  isActive      Boolean  @default(true) @map("is_active")
+  createdById   String?  @map("created_by_id") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  createdBy             User?                        @relation("AgentCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  emails                AgentEmail[]
+  coverages             AgentCoverage[]
+  leadEmailLogs         LeadEmailLog[]
+  rateRequestRecipients VendorRateRequestRecipient[]
+
+  @@index([isActive])
+  @@index([name])
+  @@map("agents")
+}
+
+model AgentEmail {
+  id        String   @id @default(uuid()) @db.Uuid
+  agentId   String   @map("agent_id") @db.Uuid
+  email     String   @db.VarChar(255)
+  isPrimary Boolean  @default(false) @map("is_primary")
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  agent Agent @relation(fields: [agentId], references: [id], onDelete: Restrict)
+
+  @@unique([agentId, email])
+  @@index([agentId, isActive])
+  @@map("agent_emails")
+}
+
+model AgentCoverage {
+  id        String   @id @default(uuid()) @db.Uuid
+  agentId   String   @map("agent_id") @db.Uuid
+  countryId String   @map("country_id") @db.Uuid
+  stateId   String?  @map("state_id") @db.Uuid
+  cityId    String?  @map("city_id") @db.Uuid
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  agent   Agent   @relation(fields: [agentId], references: [id], onDelete: Restrict)
+  country Country @relation(fields: [countryId], references: [id], onDelete: Restrict)
+  state   State?  @relation(fields: [stateId], references: [id], onDelete: Restrict)
+  city    City?   @relation(fields: [cityId], references: [id], onDelete: Restrict)
+
+  @@index([countryId, stateId, cityId, isActive])
+  @@index([agentId, isActive])
+  @@map("agent_coverages")
+}
+
+model DocumentTemplate {
+  id              String   @id @default(uuid()) @db.Uuid
+  code            String   @unique @db.VarChar(50)
+  name            String   @db.VarChar(150)
+  documentType    String   @map("document_type") @db.VarChar(80)
+  templateContent String   @map("template_content") @db.Text
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  quotationVersions QuotationVersion[]
+  documents         Document[]
+
+  @@index([documentType, isActive])
+  @@map("document_templates")
+}
+
+model NotificationTemplate {
+  id              String              @id @default(uuid()) @db.Uuid
+  code            String              @unique @db.VarChar(50)
+  eventType       String              @map("event_type") @db.VarChar(80)
+  channel         NotificationChannel @default(EMAIL)
+  subjectTemplate String              @map("subject_template") @db.VarChar(500)
+  bodyTemplate    String              @map("body_template") @db.Text
+  isActive        Boolean             @default(true) @map("is_active")
+  createdAt       DateTime            @default(now()) @map("created_at")
+  updatedAt       DateTime            @updatedAt @map("updated_at")
+
+  leadEmailLogs         LeadEmailLog[]
+  milestoneTypes        MilestoneType[]
+  customerNotifications CustomerNotification[]
+
+  @@index([eventType, isActive])
+  @@map("notification_templates")
+}
+
+// ============================================================================
+// Phase 2A: Sales, Booking, and Job Foundation
+// ============================================================================
+
+enum LeadStatus {
+  NEW
+  NOTIFIED
+  NO_AGENT_MATCH
+  CONVERTED
+  ARCHIVED
+}
+
+enum NotificationDeliveryStatus {
+  QUEUED
+  ACCEPTED_BY_SMTP
+  DELIVERED
+  BOUNCED
+  FAILED
+  SKIPPED_NO_RECIPIENT
+}
+
+enum EnquiryStatus {
+  OPEN
+  QUOTED
+  CANCELLED
+}
+
+enum RateRequestStatus {
+  DRAFT
+  SENT
+  CLOSED
+  CANCELLED
+}
+
+enum CostingVersionStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+  SUPERSEDED
+}
+
+enum QuotationStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  SENT
+  WON
+  LOST
+  EXPIRED
+}
+
+enum QuotationVersionStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+  SUPERSEDED
+}
+
+enum ApprovalEntityType {
+  COSTING_VERSION
+  QUOTATION_VERSION
+  JOB_CREDIT_HOLD
+  JOB_REOPEN
+  JOURNAL_ENTRY
+  AP_BILL
+  AP_PAYMENT
+  AP_PAYMENT_BATCH
+}
+
+enum ApprovalRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum ApprovalStepStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  SKIPPED
+}
+
+enum ApprovalActionType {
+  SUBMITTED
+  APPROVED
+  REJECTED
+  SKIPPED
+  CANCELLED
+}
+
+enum BookingStatus {
+  CONFIRMED
+  CANCELLED
+}
+
+enum JobOperationalStatus {
+  CREATED
+  BOOKED
+  IN_HANDLING
+  DOCUMENTED_CLEARED
+  IN_TRANSIT
+  DELIVERED
+  CANCELLED
+}
+
+enum JobApBillingStatus {
+  PENDING
+  PARTIAL
+  COMPLETE
+}
+
+enum JobApSettlementStatus {
+  UNPAID
+  PARTIALLY_PAID
+  PAID
+}
+
+enum JobArBillingStatus {
+  UNBILLED
+  PARTIALLY_BILLED
+  FULLY_BILLED
+}
+
+enum JobArSettlementStatus {
+  UNPAID
+  PARTIALLY_PAID
+  PAID
+}
+
+enum JobClosureStatus {
+  OPEN
+  READY_FOR_CLOSURE
+  CLOSED
+  REOPENED
+}
+
+enum CarrierBookingStatus {
+  BOOKED
+  CONFIRMED
+  CANCELLED
+}
+
+enum CreditCheckResult {
+  PASS
+  CREDIT_HOLD
+}
+
+enum CreditExposureSource {
+  OPEN_AR_INVOICE
+  UNBILLED_JOB
+  NEW_JOB
+}
+
+enum FxConversionPath {
+  IDENTITY
+  DIRECT
+  INVERSE
+  VIA_BASE
+}
+
+enum FxLegDirection {
+  DIRECT
+  INVERSE
+}
+
+enum CreditHoldReleaseType {
+  ADVANCE_PAYMENT
+  MANAGEMENT_APPROVAL
+}
+
+model Lead {
+  id               String        @id @default(uuid()) @db.Uuid
+  customerName     String        @map("customer_name") @db.VarChar(200)
+  contactPerson    String?       @map("contact_person") @db.VarChar(150)
+  contactEmail     String?       @map("contact_email") @db.VarChar(255)
+  contactPhone     String?       @map("contact_phone") @db.VarChar(50)
+  origin           String        @db.VarChar(200)
+  destination      String        @db.VarChar(200)
+  mode             TransportMode
+  cargoDescription String?       @map("cargo_description") @db.Text
+  notes            String?       @db.Text
+  countryId        String        @map("country_id") @db.Uuid
+  stateId          String?       @map("state_id") @db.Uuid
+  cityId           String?       @map("city_id") @db.Uuid
+  status           LeadStatus    @default(NEW)
+  assignedToId     String?       @map("assigned_to_id") @db.Uuid
+  createdById      String?       @map("created_by_id") @db.Uuid
+  createdAt        DateTime      @default(now()) @map("created_at")
+  updatedAt        DateTime      @updatedAt @map("updated_at")
+
+  country    Country        @relation(fields: [countryId], references: [id], onDelete: Restrict)
+  state      State?         @relation(fields: [stateId], references: [id], onDelete: Restrict)
+  city       City?          @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  assignedTo User?          @relation("LeadAssignedTo", fields: [assignedToId], references: [id], onDelete: SetNull)
+  createdBy  User?          @relation("LeadCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  emailLogs  LeadEmailLog[]
+  enquiry    SalesEnquiry?
+
+  @@index([countryId, stateId, cityId])
+  @@index([status, assignedToId])
+  @@map("leads")
+}
+
+model LeadEmailLog {
+  id                     String                     @id @default(uuid()) @db.Uuid
+  leadId                 String                     @map("lead_id") @db.Uuid
+  agentId                String?                    @map("agent_id") @db.Uuid
+  internalUserId         String?                    @map("internal_user_id") @db.Uuid
+  notificationTemplateId String?                    @map("notification_template_id") @db.Uuid
+  recipientEmail         String                     @map("recipient_email") @db.VarChar(255)
+  deliveryStatus         NotificationDeliveryStatus @default(QUEUED) @map("delivery_status")
+  errorMessage           String?                    @map("error_message") @db.Text
+  sentAt                 DateTime?                  @map("sent_at")
+  createdAt              DateTime                   @default(now()) @map("created_at")
+
+  lead                 Lead                  @relation(fields: [leadId], references: [id], onDelete: Restrict)
+  agent                Agent?                @relation(fields: [agentId], references: [id], onDelete: Restrict)
+  internalUser         User?                 @relation("LeadEmailInternalUser", fields: [internalUserId], references: [id], onDelete: Restrict)
+  notificationTemplate NotificationTemplate? @relation(fields: [notificationTemplateId], references: [id], onDelete: Restrict)
+
+  @@index([leadId, deliveryStatus])
+  @@index([agentId])
+  @@map("lead_email_logs")
+}
+
+model SalesEnquiry {
+  id                String        @id @default(uuid()) @db.Uuid
+  enquiryNo         String        @unique @map("enquiry_no") @db.VarChar(40)
+  leadId            String?       @unique @map("lead_id") @db.Uuid
+  customerId        String?       @map("customer_id") @db.Uuid
+  originPortId      String?       @map("origin_port_id") @db.Uuid
+  destinationPortId String?       @map("destination_port_id") @db.Uuid
+  mode              TransportMode
+  incotermId        String?       @map("incoterm_id") @db.Uuid
+  cargoDescription  String?       @map("cargo_description") @db.Text
+  status            EnquiryStatus @default(OPEN)
+  assignedToId      String?       @map("assigned_to_id") @db.Uuid
+  createdById       String?       @map("created_by_id") @db.Uuid
+  createdAt         DateTime      @default(now()) @map("created_at")
+  updatedAt         DateTime      @updatedAt @map("updated_at")
+
+  lead            Lead?               @relation(fields: [leadId], references: [id], onDelete: Restrict)
+  customer        Customer?           @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  originPort      Port?               @relation("EnquiryOriginPort", fields: [originPortId], references: [id], onDelete: Restrict)
+  destinationPort Port?               @relation("EnquiryDestinationPort", fields: [destinationPortId], references: [id], onDelete: Restrict)
+  incoterm        Incoterm?           @relation(fields: [incotermId], references: [id], onDelete: Restrict)
+  assignedTo      User?               @relation("EnquiryAssignedTo", fields: [assignedToId], references: [id], onDelete: SetNull)
+  createdBy       User?               @relation("EnquiryCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  rateRequests    VendorRateRequest[]
+  costings        Costing[]
+  quotations      Quotation[]
+
+  @@index([status, assignedToId])
+  @@index([customerId])
+  @@map("sales_enquiries")
+}
+
+model VendorRateRequest {
+  id                String            @id @default(uuid()) @db.Uuid
+  requestNo         String            @unique @map("request_no") @db.VarChar(40)
+  enquiryId         String            @map("enquiry_id") @db.Uuid
+  originPortId      String?           @map("origin_port_id") @db.Uuid
+  destinationPortId String?           @map("destination_port_id") @db.Uuid
+  mode              TransportMode
+  dueBy             DateTime?         @map("due_by")
+  notes             String?           @db.Text
+  status            RateRequestStatus @default(DRAFT)
+  createdById       String?           @map("created_by_id") @db.Uuid
+  createdAt         DateTime          @default(now()) @map("created_at")
+  updatedAt         DateTime          @updatedAt @map("updated_at")
+
+  enquiry         SalesEnquiry                 @relation(fields: [enquiryId], references: [id], onDelete: Restrict)
+  originPort      Port?                        @relation("RateRequestOriginPort", fields: [originPortId], references: [id], onDelete: Restrict)
+  destinationPort Port?                        @relation("RateRequestDestinationPort", fields: [destinationPortId], references: [id], onDelete: Restrict)
+  createdBy       User?                        @relation("RateRequestCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  items           VendorRateRequestItem[]
+  recipients      VendorRateRequestRecipient[]
+
+  @@index([enquiryId, status])
+  @@map("vendor_rate_requests")
+}
+
+model VendorRateRequestItem {
+  id              String  @id @default(uuid()) @db.Uuid
+  rateRequestId   String  @map("rate_request_id") @db.Uuid
+  lineNo          Int     @map("line_no")
+  chargeCodeId    String  @map("charge_code_id") @db.Uuid
+  description     String? @db.VarChar(255)
+  quantity        Decimal @default(1) @db.Decimal(18, 4)
+  containerTypeId String? @map("container_type_id") @db.Uuid
+
+  rateRequest   VendorRateRequest        @relation(fields: [rateRequestId], references: [id], onDelete: Restrict)
+  chargeCode    ChargeCode               @relation(fields: [chargeCodeId], references: [id], onDelete: Restrict)
+  containerType ContainerType?           @relation(fields: [containerTypeId], references: [id], onDelete: Restrict)
+  responseLines VendorRateResponseLine[]
+
+  @@unique([rateRequestId, lineNo])
+  @@index([chargeCodeId])
+  @@map("vendor_rate_request_items")
+}
+
+model VendorRateRequestRecipient {
+  id             String    @id @default(uuid()) @db.Uuid
+  rateRequestId  String    @map("rate_request_id") @db.Uuid
+  vendorId       String?   @map("vendor_id") @db.Uuid
+  agentId        String?   @map("agent_id") @db.Uuid
+  recipientEmail String    @map("recipient_email") @db.VarChar(255)
+  sentAt         DateTime? @map("sent_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  rateRequest VendorRateRequest    @relation(fields: [rateRequestId], references: [id], onDelete: Restrict)
+  vendor      Vendor?              @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  agent       Agent?               @relation(fields: [agentId], references: [id], onDelete: Restrict)
+  responses   VendorRateResponse[]
+
+  @@index([rateRequestId])
+  @@index([vendorId])
+  @@index([agentId])
+  @@map("vendor_rate_request_recipients")
+}
+
+model VendorRateResponse {
+  id                   String    @id @default(uuid()) @db.Uuid
+  recipientId          String    @map("recipient_id") @db.Uuid
+  revisionNo           Int       @map("revision_no")
+  currencyId           String    @map("currency_id") @db.Uuid
+  exchangeRateSnapshot Decimal   @map("exchange_rate_snapshot") @db.Decimal(18, 6)
+  totalQuotedAmount    Decimal   @map("total_quoted_amount") @db.Decimal(18, 4)
+  validUntil           DateTime? @map("valid_until") @db.Date
+  receivedAt           DateTime  @default(now()) @map("received_at")
+  recordedById         String?   @map("recorded_by_id") @db.Uuid
+  createdAt            DateTime  @default(now()) @map("created_at")
+
+  recipient  VendorRateRequestRecipient @relation(fields: [recipientId], references: [id], onDelete: Restrict)
+  currency   Currency                   @relation(fields: [currencyId], references: [id], onDelete: Restrict)
+  recordedBy User?                      @relation("RateResponseRecordedBy", fields: [recordedById], references: [id], onDelete: SetNull)
+  lines      VendorRateResponseLine[]
+
+  @@unique([recipientId, revisionNo])
+  @@map("vendor_rate_responses")
+}
+
+model VendorRateResponseLine {
+  id                String  @id @default(uuid()) @db.Uuid
+  rateResponseId    String  @map("rate_response_id") @db.Uuid
+  rateRequestItemId String  @map("rate_request_item_id") @db.Uuid
+  chargeCodeId      String  @map("charge_code_id") @db.Uuid
+  amount            Decimal @db.Decimal(18, 4)
+  currencyId        String  @map("currency_id") @db.Uuid
+  isSelected        Boolean @default(false) @map("is_selected")
+  notes             String? @db.Text
+
+  rateResponse    VendorRateResponse    @relation(fields: [rateResponseId], references: [id], onDelete: Restrict)
+  rateRequestItem VendorRateRequestItem @relation(fields: [rateRequestItemId], references: [id], onDelete: Restrict)
+  chargeCode      ChargeCode            @relation(fields: [chargeCodeId], references: [id], onDelete: Restrict)
+  currency        Currency              @relation(fields: [currencyId], references: [id], onDelete: Restrict)
+  costingLines    CostingLine[]
+
+  @@index([rateResponseId])
+  @@index([rateRequestItemId, isSelected])
+  @@map("vendor_rate_response_lines")
+}
+
+model Costing {
+  id               String   @id @default(uuid()) @db.Uuid
+  costingNo        String   @unique @map("costing_no") @db.VarChar(40)
+  enquiryId        String   @map("enquiry_id") @db.Uuid
+  currentVersionId String?  @map("current_version_id") @db.Uuid
+  createdById      String?  @map("created_by_id") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  enquiry        SalesEnquiry     @relation(fields: [enquiryId], references: [id], onDelete: Restrict)
+  createdBy      User?            @relation("CostingCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  currentVersion CostingVersion?  @relation("CostingCurrentVersion", fields: [currentVersionId, id], references: [id, costingId], onDelete: Restrict)
+  versions       CostingVersion[] @relation("CostingVersions")
+
+  @@unique([currentVersionId, id])
+  @@index([enquiryId])
+  @@map("costings")
+}
+
+model CostingVersion {
+  id                   String               @id @default(uuid()) @db.Uuid
+  costingId            String               @map("costing_id") @db.Uuid
+  versionNo            Int                  @map("version_no")
+  currencyId           String               @map("currency_id") @db.Uuid
+  exchangeRateSnapshot Decimal              @map("exchange_rate_snapshot") @db.Decimal(18, 6)
+  totalBuying          Decimal              @map("total_buying") @db.Decimal(18, 4)
+  marginAmount         Decimal              @map("margin_amount") @db.Decimal(18, 4)
+  marginPercent        Decimal              @map("margin_percent") @db.Decimal(7, 4)
+  totalSelling         Decimal              @map("total_selling") @db.Decimal(18, 4)
+  validUntil           DateTime             @map("valid_until") @db.Date
+  status               CostingVersionStatus @default(DRAFT)
+  isLocked             Boolean              @default(false) @map("is_locked")
+  createdById          String?              @map("created_by_id") @db.Uuid
+  approvedById         String?              @map("approved_by_id") @db.Uuid
+  approvedAt           DateTime?            @map("approved_at")
+  createdAt            DateTime             @default(now()) @map("created_at")
+
+  costing           Costing            @relation("CostingVersions", fields: [costingId], references: [id], onDelete: Restrict)
+  currentForCosting Costing?           @relation("CostingCurrentVersion")
+  currency          Currency           @relation(fields: [currencyId], references: [id], onDelete: Restrict)
+  createdBy         User?              @relation("CostingVersionCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  approvedBy        User?              @relation("CostingVersionApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  lines             CostingLine[]
+  quotationVersions QuotationVersion[]
+  approvalRequests  ApprovalRequest[]
+
+  @@unique([costingId, versionNo])
+  @@unique([id, costingId])
+  @@index([costingId, status])
+  @@map("costing_versions")
+}
+
+model CostingLine {
+  id                       String  @id @default(uuid()) @db.Uuid
+  costingVersionId         String  @map("costing_version_id") @db.Uuid
+  lineNo                   Int     @map("line_no")
+  chargeCodeId             String  @map("charge_code_id") @db.Uuid
+  vendorId                 String? @map("vendor_id") @db.Uuid
+  vendorRateResponseLineId String? @map("vendor_rate_response_line_id") @db.Uuid
+  buyingRate               Decimal @map("buying_rate") @db.Decimal(18, 4)
+  margin                   Decimal @db.Decimal(18, 4)
+  sellingRate              Decimal @map("selling_rate") @db.Decimal(18, 4)
+  currencyId               String  @map("currency_id") @db.Uuid
+  exchangeRateSnapshot     Decimal @map("exchange_rate_snapshot") @db.Decimal(18, 6)
+
+  costingVersion         CostingVersion          @relation(fields: [costingVersionId], references: [id], onDelete: Restrict)
+  chargeCode             ChargeCode              @relation(fields: [chargeCodeId], references: [id], onDelete: Restrict)
+  vendor                 Vendor?                 @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  vendorRateResponseLine VendorRateResponseLine? @relation(fields: [vendorRateResponseLineId], references: [id], onDelete: Restrict)
+  currency               Currency                @relation(fields: [currencyId], references: [id], onDelete: Restrict)
+
+  @@unique([costingVersionId, lineNo])
+  @@map("costing_lines")
+}
+
+model Quotation {
+  id                String          @id @default(uuid()) @db.Uuid
+  quotationNo       String          @unique @map("quotation_no") @db.VarChar(40)
+  customerId        String?         @map("customer_id") @db.Uuid
+  enquiryId         String          @map("enquiry_id") @db.Uuid
+  currentVersionId  String?         @map("current_version_id") @db.Uuid
+  approvedVersionId String?         @map("approved_version_id") @db.Uuid
+  status            QuotationStatus @default(DRAFT)
+  statusReason      String?         @map("status_reason") @db.Text
+  createdById       String?         @map("created_by_id") @db.Uuid
+  createdAt         DateTime        @default(now()) @map("created_at")
+  updatedAt         DateTime        @updatedAt @map("updated_at")
+
+  customer        Customer?           @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  enquiry         SalesEnquiry        @relation(fields: [enquiryId], references: [id], onDelete: Restrict)
+  createdBy       User?               @relation("QuotationCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  currentVersion  QuotationVersion?   @relation("QuotationCurrentVersion", fields: [currentVersionId, id], references: [id, quotationId], onDelete: Restrict)
+  approvedVersion QuotationVersion?   @relation("QuotationApprovedVersion", fields: [approvedVersionId, id], references: [id, quotationId], onDelete: Restrict)
+  versions        QuotationVersion[]  @relation("QuotationVersions")
+  followUps       QuotationFollowUp[]
+
+  @@unique([currentVersionId, id])
+  @@unique([approvedVersionId, id])
+  @@index([customerId, status])
+  @@index([enquiryId])
+  @@map("quotations")
+}
+
+model QuotationVersion {
+  id                   String                 @id @default(uuid()) @db.Uuid
+  quotationId          String                 @map("quotation_id") @db.Uuid
+  versionNo            Int                    @map("version_no")
+  costingVersionId     String?                @map("costing_version_id") @db.Uuid
+  documentTemplateId   String?                @map("document_template_id") @db.Uuid
+  currencyId           String                 @map("currency_id") @db.Uuid
+  exchangeRateSnapshot Decimal                @map("exchange_rate_snapshot") @db.Decimal(18, 6)
+  subtotal             Decimal                @db.Decimal(18, 4)
+  taxTotal             Decimal                @map("tax_total") @db.Decimal(18, 4)
+  totalAmount          Decimal                @map("total_amount") @db.Decimal(18, 4)
+  validUntil           DateTime               @map("valid_until") @db.Date
+  status               QuotationVersionStatus @default(DRAFT)
+  isLocked             Boolean                @default(false) @map("is_locked")
+  createdById          String?                @map("created_by_id") @db.Uuid
+  approvedById         String?                @map("approved_by_id") @db.Uuid
+  approvedAt           DateTime?              @map("approved_at")
+  sentAt               DateTime?              @map("sent_at")
+  createdAt            DateTime               @default(now()) @map("created_at")
+
+  quotation           Quotation         @relation("QuotationVersions", fields: [quotationId], references: [id], onDelete: Restrict)
+  currentForQuotation Quotation?        @relation("QuotationCurrentVersion")
+  approvedForQuote    Quotation?        @relation("QuotationApprovedVersion")
+  costingVersion      CostingVersion?   @relation(fields: [costingVersionId], references: [id], onDelete: Restrict)
+  documentTemplate    DocumentTemplate? @relation(fields: [documentTemplateId], references: [id], onDelete: Restrict)
+  currency            Currency          @relation(fields: [currencyId], references: [id], onDelete: Restrict)
+  createdBy           User?             @relation("QuotationVersionCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  approvedBy          User?             @relation("QuotationVersionApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  lines               QuotationLine[]
+  bookings            Booking[]
+  approvalRequests    ApprovalRequest[]
+
+  @@unique([quotationId, versionNo])
+  @@unique([id, quotationId])
+  @@index([quotationId, status])
+  @@map("quotation_versions")
+}
+
+model QuotationLine {
+  id                    String   @id @default(uuid()) @db.Uuid
+  quotationVersionId    String   @map("quotation_version_id") @db.Uuid
+  lineNo                Int      @map("line_no")
+  chargeCodeId          String   @map("charge_code_id") @db.Uuid
+  description           String?  @db.VarChar(255)
+  quantity              Decimal  @default(1) @db.Decimal(18, 4)
+  unitPrice             Decimal  @map("unit_price") @db.Decimal(18, 4)
+  taxTypeId             String?  @map("tax_type_id") @db.Uuid
+  taxPercentageSnapshot Decimal? @map("tax_percentage_snapshot") @db.Decimal(6, 3)
+  taxAmount             Decimal  @default(0) @map("tax_amount") @db.Decimal(18, 4)
+  lineTotal             Decimal  @map("line_total") @db.Decimal(18, 4)
+
+  quotationVersion QuotationVersion @relation(fields: [quotationVersionId], references: [id], onDelete: Restrict)
+  chargeCode       ChargeCode       @relation(fields: [chargeCodeId], references: [id], onDelete: Restrict)
+  taxType          TaxType?         @relation(fields: [taxTypeId], references: [id], onDelete: Restrict)
+
+  @@unique([quotationVersionId, lineNo])
+  @@map("quotation_lines")
+}
+
+model QuotationFollowUp {
+  id           String   @id @default(uuid()) @db.Uuid
+  quotationId  String   @map("quotation_id") @db.Uuid
+  remindAt     DateTime @map("remind_at")
+  assignedToId String?  @map("assigned_to_id") @db.Uuid
+  isCompleted  Boolean  @default(false) @map("is_completed")
+  notes        String?  @db.Text
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  quotation  Quotation @relation(fields: [quotationId], references: [id], onDelete: Restrict)
+  assignedTo User?     @relation("QuotationFollowUpAssignedTo", fields: [assignedToId], references: [id], onDelete: SetNull)
+
+  @@index([quotationId, isCompleted])
+  @@index([remindAt, isCompleted])
+  @@map("quotation_follow_ups")
+}
+
+model ApprovalPolicy {
+  id               String             @id @default(uuid()) @db.Uuid
+  code             String             @unique @db.VarChar(50)
+  name             String             @db.VarChar(150)
+  entityType       ApprovalEntityType @map("entity_type")
+  currencyId       String?            @map("currency_id") @db.Uuid
+  minAmount        Decimal?           @map("min_amount") @db.Decimal(20, 6)
+  maxAmount        Decimal?           @map("max_amount") @db.Decimal(20, 6)
+  minMarginPercent Decimal?           @map("min_margin_percent") @db.Decimal(7, 4)
+  priority         Int                @default(100)
+  isActive         Boolean            @default(true) @map("is_active")
+  createdAt        DateTime           @default(now()) @map("created_at")
+  updatedAt        DateTime           @updatedAt @map("updated_at")
+
+  currency Currency?            @relation(fields: [currencyId], references: [id], onDelete: Restrict)
+  steps    ApprovalPolicyStep[]
+  requests ApprovalRequest[]
+
+  @@index([entityType, isActive, priority])
+  @@map("approval_policies")
+}
+
+model ApprovalPolicyStep {
+  id         String  @id @default(uuid()) @db.Uuid
+  policyId   String  @map("policy_id") @db.Uuid
+  stepOrder  Int     @map("step_order")
+  roleId     String  @map("role_id") @db.Uuid
+  isRequired Boolean @default(true) @map("is_required")
+
+  policy ApprovalPolicy @relation(fields: [policyId], references: [id], onDelete: Restrict)
+  role   Role           @relation(fields: [roleId], references: [id], onDelete: Restrict)
+
+  @@unique([policyId, stepOrder])
+  @@index([roleId])
+  @@map("approval_policy_steps")
+}
+
+model ApprovalRequest {
+  id                       String                @id @default(uuid()) @db.Uuid
+  entityType               ApprovalEntityType    @map("entity_type")
+  policyId                 String?               @map("policy_id") @db.Uuid
+  policyCodeSnapshot       String?               @map("policy_code_snapshot") @db.VarChar(50)
+  policyNameSnapshot       String?               @map("policy_name_snapshot") @db.VarChar(150)
+  minAmountSnapshot        Decimal?              @map("min_amount_snapshot") @db.Decimal(18, 4)
+  maxAmountSnapshot        Decimal?              @map("max_amount_snapshot") @db.Decimal(18, 4)
+  minMarginPercentSnapshot Decimal?              @map("min_margin_percent_snapshot") @db.Decimal(7, 4)
+  currencyIdSnapshot       String?               @map("currency_id_snapshot") @db.Uuid
+  requestedById            String                @map("requested_by_id") @db.Uuid
+  amount                   Decimal?              @db.Decimal(20, 6)
+  currencyId               String?               @map("currency_id") @db.Uuid
+  currentStep              Int                   @default(1) @map("current_step")
+  totalSteps               Int                   @default(1) @map("total_steps")
+  status                   ApprovalRequestStatus @default(PENDING)
+  costingVersionId         String?               @map("costing_version_id") @db.Uuid
+  quotationVersionId       String?               @map("quotation_version_id") @db.Uuid
+  jobId                    String?               @map("job_id") @db.Uuid
+  journalEntryId           String?               @map("journal_entry_id") @db.Uuid
+  apBillId                 String?               @map("ap_bill_id") @db.Uuid
+  apPaymentId              String?               @map("ap_payment_id") @db.Uuid
+  apPaymentBatchId         String?               @map("ap_payment_batch_id") @db.Uuid
+  workflowPolicySnapshot   Json?                 @map("workflow_policy_snapshot") @db.JsonB
+  createdAt                DateTime              @default(now()) @map("created_at")
+  updatedAt                DateTime              @updatedAt @map("updated_at")
+
+  policy            ApprovalPolicy?       @relation(fields: [policyId], references: [id], onDelete: Restrict)
+  requestedBy       User                  @relation("ApprovalRequestRequestedBy", fields: [requestedById], references: [id], onDelete: Restrict)
+  currency          Currency?             @relation(fields: [currencyId], references: [id], onDelete: Restrict)
+  costingVersion    CostingVersion?       @relation(fields: [costingVersionId], references: [id], onDelete: Restrict)
+  quotationVersion  QuotationVersion?     @relation(fields: [quotationVersionId], references: [id], onDelete: Restrict)
+  job               Job?                  @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  journalEntry      JournalEntry?         @relation(fields: [journalEntryId], references: [id], onDelete: Restrict)
+  apBill            ApBill?               @relation(fields: [apBillId], references: [id], onDelete: Restrict)
+  apPayment         ApPayment?            @relation(fields: [apPaymentId], references: [id], onDelete: Restrict)
+  apPaymentBatch    ApPaymentBatch?       @relation(fields: [apPaymentBatchId], references: [id], onDelete: Restrict)
+  steps             ApprovalRequestStep[]
+  actions           ApprovalAction[]
+  creditHoldRelease CreditHoldRelease?
+  jobReopenLog      JobReopenLog?
+
+  @@index([entityType, status])
+  @@index([requestedById])
+  @@index([journalEntryId])
+  @@index([apBillId])
+  @@index([apPaymentId])
+  @@index([apPaymentBatchId])
+  @@map("approval_requests")
+}
+
+model ApprovalRequestStep {
+  id                String             @id @default(uuid()) @db.Uuid
+  approvalRequestId String             @map("approval_request_id") @db.Uuid
+  stepOrder         Int                @map("step_order")
+  requiredRoleId    String             @map("required_role_id") @db.Uuid
+  isRequired        Boolean            @default(true) @map("is_required")
+  status            ApprovalStepStatus @default(PENDING)
+  actedById         String?            @map("acted_by_id") @db.Uuid
+  actedAt           DateTime?          @map("acted_at")
+  comment           String?            @db.Text
+
+  approvalRequest ApprovalRequest @relation(fields: [approvalRequestId], references: [id], onDelete: Restrict)
+  requiredRole    Role            @relation(fields: [requiredRoleId], references: [id], onDelete: Restrict)
+  actedBy         User?           @relation("ApprovalStepActedBy", fields: [actedById], references: [id], onDelete: SetNull)
+
+  @@unique([approvalRequestId, stepOrder])
+  @@index([requiredRoleId, status])
+  @@map("approval_request_steps")
+}
+
+model ApprovalAction {
+  id                String             @id @default(uuid()) @db.Uuid
+  approvalRequestId String             @map("approval_request_id") @db.Uuid
+  stepOrder         Int                @map("step_order")
+  actorId           String             @map("actor_id") @db.Uuid
+  action            ApprovalActionType
+  comment           String?            @db.Text
+  createdAt         DateTime           @default(now()) @map("created_at")
+
+  approvalRequest ApprovalRequest @relation(fields: [approvalRequestId], references: [id], onDelete: Restrict)
+  actor           User            @relation("ApprovalActionActor", fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([approvalRequestId, stepOrder])
+  @@index([actorId])
+  @@map("approval_actions")
+}
+
+model Booking {
+  id                 String        @id @default(uuid()) @db.Uuid
+  bookingNo          String        @unique @map("booking_no") @db.VarChar(40)
+  quotationVersionId String        @map("quotation_version_id") @db.Uuid
+  customerId         String        @map("customer_id") @db.Uuid
+  branchId           String?       @map("branch_id") @db.Uuid
+  mode               TransportMode
+  originPortId       String?       @map("origin_port_id") @db.Uuid
+  destinationPortId  String?       @map("destination_port_id") @db.Uuid
+  incotermId         String?       @map("incoterm_id") @db.Uuid
+  status             BookingStatus @default(CONFIRMED)
+  confirmedAt        DateTime      @default(now()) @map("confirmed_at")
+  createdById        String?       @map("created_by_id") @db.Uuid
+  createdAt          DateTime      @default(now()) @map("created_at")
+  updatedAt          DateTime      @updatedAt @map("updated_at")
+
+  quotationVersion QuotationVersion @relation(fields: [quotationVersionId], references: [id], onDelete: Restrict)
+  customer         Customer         @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  branch           Branch?          @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  originPort       Port?            @relation("BookingOriginPort", fields: [originPortId], references: [id], onDelete: Restrict)
+  destinationPort  Port?            @relation("BookingDestinationPort", fields: [destinationPortId], references: [id], onDelete: Restrict)
+  incoterm         Incoterm?        @relation(fields: [incotermId], references: [id], onDelete: Restrict)
+  createdBy        User?            @relation("BookingCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  job              Job?
+
+  @@index([customerId, status])
+  @@index([quotationVersionId])
+  @@map("bookings")
+}
+
+model Job {
+  id                   String                @id @default(uuid()) @db.Uuid
+  jobNo                String                @unique @map("job_no") @db.VarChar(40)
+  bookingId            String                @unique @map("booking_id") @db.Uuid
+  customerId           String                @map("customer_id") @db.Uuid
+  branchId             String?               @map("branch_id") @db.Uuid
+  mode                 TransportMode
+  originPortId         String?               @map("origin_port_id") @db.Uuid
+  destinationPortId    String?               @map("destination_port_id") @db.Uuid
+  currencyId           String                @map("currency_id") @db.Uuid
+  exchangeRateSnapshot Decimal               @map("exchange_rate_snapshot") @db.Decimal(18, 6)
+  budgetRevenueTotal   Decimal               @map("budget_revenue_total") @db.Decimal(18, 4)
+  budgetCostTotal      Decimal               @map("budget_cost_total") @db.Decimal(18, 4)
+  operationalStatus    JobOperationalStatus  @default(CREATED) @map("operational_status")
+  apBillingStatus      JobApBillingStatus    @default(PENDING) @map("ap_billing_status")
+  apSettlementStatus   JobApSettlementStatus @default(UNPAID) @map("ap_settlement_status")
+  arBillingStatus      JobArBillingStatus    @default(UNBILLED) @map("ar_billing_status")
+  arSettlementStatus   JobArSettlementStatus @default(UNPAID) @map("ar_settlement_status")
+  closureStatus        JobClosureStatus      @default(OPEN) @map("closure_status")
+  isCreditHold         Boolean               @default(false) @map("is_credit_hold")
+  isReadOnly           Boolean               @default(false) @map("is_read_only")
+  assignedToId         String?               @map("assigned_to_id") @db.Uuid
+  createdById          String?               @map("created_by_id") @db.Uuid
+  closedById           String?               @map("closed_by_id") @db.Uuid
+  closedAt             DateTime?             @map("closed_at")
+  createdAt            DateTime              @default(now()) @map("created_at")
+  updatedAt            DateTime              @updatedAt @map("updated_at")
+
+  booking               Booking                   @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  customer              Customer                  @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  branch                Branch?                   @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  originPort            Port?                     @relation("JobOriginPort", fields: [originPortId], references: [id], onDelete: Restrict)
+  destinationPort       Port?                     @relation("JobDestinationPort", fields: [destinationPortId], references: [id], onDelete: Restrict)
+  currency              Currency                  @relation(fields: [currencyId], references: [id], onDelete: Restrict)
+  assignedTo            User?                     @relation("JobAssignedTo", fields: [assignedToId], references: [id], onDelete: SetNull)
+  createdBy             User?                     @relation("JobCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  closedBy              User?                     @relation("JobClosedBy", fields: [closedById], references: [id], onDelete: SetNull)
+  budgetLines           JobBudgetLine[]
+  carrierBookings       CarrierBooking[]
+  transports            JobTransport[]
+  additionalCosts       JobAdditionalCost[]
+  creditChecks          CustomerCreditCheck[]
+  creditCheckLines      CustomerCreditCheckLine[]
+  creditReleases        CreditHoldRelease[]
+  approvalRequests      ApprovalRequest[]
+  reopenLogs            JobReopenLog[]
+  documents             Document[]
+  documentChecklists    JobDocumentChecklist[]
+  milestones            JobMilestone[]
+  proofOfDeliveries     ProofOfDelivery[]
+  customerNotifications CustomerNotification[]
+  journalEntryLines     JournalEntryLine[]
+  apBills               ApBill[]
+  apBillLines           ApBillLine[]
+
+  @@index([customerId, closureStatus])
+  @@index([operationalStatus, assignedToId])
+  @@index([isCreditHold])
+  @@map("jobs")
+}
+
+model JobBudgetLine {
+  id                   String   @id @default(uuid()) @db.Uuid
+  jobId                String   @map("job_id") @db.Uuid
+  chargeCodeId         String   @map("charge_code_id") @db.Uuid
+  budgetCost           Decimal  @map("budget_cost") @db.Decimal(18, 4)
+  budgetRevenue        Decimal  @map("budget_revenue") @db.Decimal(18, 4)
+  currencyId           String   @map("currency_id") @db.Uuid
+  exchangeRateSnapshot Decimal  @map("exchange_rate_snapshot") @db.Decimal(18, 6)
+  createdAt            DateTime @default(now()) @map("created_at")
+
+  job        Job        @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  chargeCode ChargeCode @relation(fields: [chargeCodeId], references: [id], onDelete: Restrict)
+  currency   Currency   @relation(fields: [currencyId], references: [id], onDelete: Restrict)
+
+  @@index([jobId])
+  @@map("job_budget_lines")
+}
+
+model CarrierBooking {
+  id                   String               @id @default(uuid()) @db.Uuid
+  jobId                String               @map("job_id") @db.Uuid
+  carrierId            String               @map("carrier_id") @db.Uuid
+  carrierBookingRef    String               @map("carrier_booking_ref") @db.VarChar(100)
+  committedCost        Decimal              @map("committed_cost") @db.Decimal(18, 4)
+  currencyId           String               @map("currency_id") @db.Uuid
+  exchangeRateSnapshot Decimal              @map("exchange_rate_snapshot") @db.Decimal(18, 6)
+  vesselFlightNo       String?              @map("vessel_flight_no") @db.VarChar(100)
+  etd                  DateTime?
+  eta                  DateTime?
+  status               CarrierBookingStatus @default(BOOKED)
+  createdById          String?              @map("created_by_id") @db.Uuid
+  createdAt            DateTime             @default(now()) @map("created_at")
+  updatedAt            DateTime             @updatedAt @map("updated_at")
+
+  job       Job      @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  carrier   Carrier  @relation(fields: [carrierId], references: [id], onDelete: Restrict)
+  currency  Currency @relation(fields: [currencyId], references: [id], onDelete: Restrict)
+  createdBy User?    @relation("CarrierBookingCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([jobId, status])
+  @@index([carrierBookingRef])
+  @@map("carrier_bookings")
+}
+
+model JobTransport {
+  id              String    @id @default(uuid()) @db.Uuid
+  jobId           String    @map("job_id") @db.Uuid
+  vendorId        String?   @map("vendor_id") @db.Uuid
+  transporterName String?   @map("transporter_name") @db.VarChar(150)
+  vehicleNo       String?   @map("vehicle_no") @db.VarChar(60)
+  driverName      String?   @map("driver_name") @db.VarChar(120)
+  driverPhone     String?   @map("driver_phone") @db.VarChar(50)
+  containerNo     String?   @map("container_no") @db.VarChar(40)
+  containerTypeId String?   @map("container_type_id") @db.Uuid
+  sealNo          String?   @map("seal_no") @db.VarChar(60)
+  pickupAt        DateTime? @map("pickup_at")
+  stuffingAt      DateTime? @map("stuffing_at")
+  deliveredAt     DateTime? @map("delivered_at")
+  createdById     String?   @map("created_by_id") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  job           Job            @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  vendor        Vendor?        @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  containerType ContainerType? @relation(fields: [containerTypeId], references: [id], onDelete: Restrict)
+  createdBy     User?          @relation("JobTransportCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([jobId])
+  @@map("job_transports")
+}
+
+model JobAdditionalCost {
+  id                   String   @id @default(uuid()) @db.Uuid
+  jobId                String   @map("job_id") @db.Uuid
+  chargeCodeId         String   @map("charge_code_id") @db.Uuid
+  vendorId             String?  @map("vendor_id") @db.Uuid
+  amount               Decimal  @db.Decimal(18, 4)
+  currencyId           String   @map("currency_id") @db.Uuid
+  exchangeRateSnapshot Decimal  @map("exchange_rate_snapshot") @db.Decimal(18, 6)
+  reason               String   @db.Text
+  createdById          String?  @map("created_by_id") @db.Uuid
+  createdAt            DateTime @default(now()) @map("created_at")
+
+  job        Job        @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  chargeCode ChargeCode @relation(fields: [chargeCodeId], references: [id], onDelete: Restrict)
+  vendor     Vendor?    @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  currency   Currency   @relation(fields: [currencyId], references: [id], onDelete: Restrict)
+  createdBy  User?      @relation("JobAdditionalCostCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([jobId])
+  @@map("job_additional_costs")
+}
+
+model CustomerCreditCheck {
+  id                  String            @id @default(uuid()) @db.Uuid
+  customerId          String            @map("customer_id") @db.Uuid
+  jobId               String            @map("job_id") @db.Uuid
+  currencyId          String            @map("currency_id") @db.Uuid
+  openInvoicesAmount  Decimal           @map("open_invoices_amount") @db.Decimal(18, 4)
+  unbilledJobsAmount  Decimal           @map("unbilled_jobs_amount") @db.Decimal(18, 4)
+  newJobBudgetAmount  Decimal           @map("new_job_budget_amount") @db.Decimal(18, 4)
+  creditLimitSnapshot Decimal           @map("credit_limit_snapshot") @db.Decimal(18, 4)
+  result              CreditCheckResult
+  checkedById         String?           @map("checked_by_id") @db.Uuid
+  createdAt           DateTime          @default(now()) @map("created_at")
+
+  customer  Customer                  @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  job       Job                       @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  currency  Currency                  @relation(fields: [currencyId], references: [id], onDelete: Restrict)
+  checkedBy User?                     @relation("CreditCheckCheckedBy", fields: [checkedById], references: [id], onDelete: SetNull)
+  lines     CustomerCreditCheckLine[]
+
+  @@index([customerId, createdAt])
+  @@index([jobId])
+  @@map("customer_credit_checks")
+}
+
+model CustomerCreditCheckLine {
+  id                 String               @id @default(uuid()) @db.Uuid
+  creditCheckId      String               @map("credit_check_id") @db.Uuid
+  sourceType         CreditExposureSource @map("source_type")
+  sourceJobId        String?              @map("source_job_id") @db.Uuid
+  sourceArInvoiceId  String?              @map("source_ar_invoice_id") @db.Uuid
+  originalCurrencyId String               @map("original_currency_id") @db.Uuid
+  originalAmount     Decimal              @map("original_amount") @db.Decimal(18, 4)
+  targetCurrencyId   String               @map("target_currency_id") @db.Uuid
+  conversionPath     FxConversionPath     @map("conversion_path")
+  finalAppliedRate   Decimal              @map("final_applied_rate") @db.Decimal(18, 6)
+  convertedAmount    Decimal              @map("converted_amount") @db.Decimal(18, 4)
+  roundingScale      Int                  @map("rounding_scale")
+  createdAt          DateTime             @default(now()) @map("created_at")
+
+  creditCheck      CustomerCreditCheck        @relation(fields: [creditCheckId], references: [id], onDelete: Restrict)
+  sourceJob        Job?                       @relation(fields: [sourceJobId], references: [id], onDelete: Restrict)
+  originalCurrency Currency                   @relation("CreditCheckLineOrigCurrency", fields: [originalCurrencyId], references: [id], onDelete: Restrict)
+  targetCurrency   Currency                   @relation("CreditCheckLineTargetCurrency", fields: [targetCurrencyId], references: [id], onDelete: Restrict)
+  fxLegs           CustomerCreditCheckFxLeg[]
+
+  @@index([creditCheckId])
+  @@map("customer_credit_check_lines")
+}
+
+model CustomerCreditCheckFxLeg {
+  id                String         @id @default(uuid()) @db.Uuid
+  creditCheckLineId String         @map("credit_check_line_id") @db.Uuid
+  legOrder          Int            @map("leg_order")
+  exchangeRateId    String         @map("exchange_rate_id") @db.Uuid
+  fromCurrencyId    String         @map("from_currency_id") @db.Uuid
+  toCurrencyId      String         @map("to_currency_id") @db.Uuid
+  direction         FxLegDirection
+  storedRate        Decimal        @map("stored_rate") @db.Decimal(18, 6)
+  effectiveRate     Decimal        @map("effective_rate") @db.Decimal(18, 6)
+  rateEffectiveFrom DateTime       @map("rate_effective_from")
+  createdAt         DateTime       @default(now()) @map("created_at")
+
+  creditCheckLine CustomerCreditCheckLine @relation(fields: [creditCheckLineId], references: [id], onDelete: Restrict)
+  exchangeRate    ExchangeRate            @relation(fields: [exchangeRateId], references: [id], onDelete: Restrict)
+  fromCurrency    Currency                @relation("FxLegFromCurrency", fields: [fromCurrencyId], references: [id], onDelete: Restrict)
+  toCurrency      Currency                @relation("FxLegToCurrency", fields: [toCurrencyId], references: [id], onDelete: Restrict)
+
+  @@unique([creditCheckLineId, legOrder])
+  @@index([exchangeRateId])
+  @@map("customer_credit_check_fx_legs")
+}
+
+model CreditHoldRelease {
+  id                String                @id @default(uuid()) @db.Uuid
+  jobId             String                @map("job_id") @db.Uuid
+  customerId        String                @map("customer_id") @db.Uuid
+  releaseType       CreditHoldReleaseType @map("release_type")
+  approvalRequestId String?               @unique @map("approval_request_id") @db.Uuid
+  paymentReference  String?               @map("payment_reference") @db.VarChar(120)
+  releasedById      String?               @map("released_by_id") @db.Uuid
+  reason            String                @db.Text
+  releasedAt        DateTime              @default(now()) @map("released_at")
+
+  job             Job              @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  customer        Customer         @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  approvalRequest ApprovalRequest? @relation(fields: [approvalRequestId], references: [id], onDelete: Restrict)
+  releasedBy      User?            @relation("CreditHoldReleasedBy", fields: [releasedById], references: [id], onDelete: SetNull)
+
+  @@index([jobId])
+  @@index([customerId])
+  @@map("credit_hold_releases")
+}
+
+model JobReopenLog {
+  id                String    @id @default(uuid()) @db.Uuid
+  jobId             String    @map("job_id") @db.Uuid
+  approvalRequestId String    @unique @map("approval_request_id") @db.Uuid
+  requestedById     String?   @map("requested_by_id") @db.Uuid
+  approvedById      String?   @map("approved_by_id") @db.Uuid
+  reopenedById      String?   @map("reopened_by_id") @db.Uuid
+  reason            String    @db.Text
+  previousClosedAt  DateTime? @map("previous_closed_at")
+  reopenedAt        DateTime  @default(now()) @map("reopened_at")
+
+  job             Job             @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  approvalRequest ApprovalRequest @relation(fields: [approvalRequestId], references: [id], onDelete: Restrict)
+  requestedBy     User?           @relation("JobReopenRequestedBy", fields: [requestedById], references: [id], onDelete: SetNull)
+  approvedBy      User?           @relation("JobReopenApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  reopenedBy      User?           @relation("JobReopenReopenedBy", fields: [reopenedById], references: [id], onDelete: SetNull)
+
+  @@index([jobId, reopenedAt])
+  @@map("job_reopen_logs")
+}
+
+// ============================================================================
+// Phase 2B: Documents, Milestones, POD, and Customer Notifications
+// ============================================================================
+
+enum DocumentStatus {
+  DRAFT
+  PENDING_VERIFICATION
+  VERIFIED
+  REJECTED
+  ARCHIVED
+}
+
+enum DocumentVersionStatus {
+  PENDING_VERIFICATION
+  VERIFIED
+  REJECTED
+  SUPERSEDED
+}
+
+enum ChecklistItemStatus {
+  PENDING
+  SATISFIED
+  WAIVED
+}
+
+enum ChecklistWaiverStatus {
+  NONE
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum ChecklistWaiverAction {
+  REQUESTED
+  APPROVED
+  REJECTED
+}
+
+enum MilestoneStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum MilestoneChangeType {
+  CREATED
+  UPDATED
+  COMPLETED
+  CORRECTED
+  CANCELLED
+}
+
+enum PodStatus {
+  PENDING_VERIFICATION
+  VERIFIED
+  REJECTED
+}
+
+enum PodVerificationAction {
+  SUBMITTED
+  VERIFIED
+  REJECTED
+}
+
+enum CustomerNotificationEventType {
+  MILESTONE_UPDATED
+  POD_UPLOADED
+  POD_VERIFIED
+}
+
+model DocumentChecklistRule {
+  id                   String         @id @default(uuid()) @db.Uuid
+  code                 String         @unique @db.VarChar(50)
+  name                 String         @db.VarChar(150)
+  documentType         String         @map("document_type") @db.VarChar(80)
+  mode                 TransportMode?
+  destinationCountryId String?        @map("destination_country_id") @db.Uuid
+  destinationPortId    String?        @map("destination_port_id") @db.Uuid
+  isMandatory          Boolean        @default(true) @map("is_mandatory")
+  allowWaiver          Boolean        @default(false) @map("allow_waiver")
+  isActive             Boolean        @default(true) @map("is_active")
+  createdById          String?        @map("created_by_id") @db.Uuid
+  createdAt            DateTime       @default(now()) @map("created_at")
+  updatedAt            DateTime       @updatedAt @map("updated_at")
+
+  destinationCountry Country?               @relation(fields: [destinationCountryId], references: [id], onDelete: Restrict)
+  destinationPort    Port?                  @relation(fields: [destinationPortId], references: [id], onDelete: Restrict)
+  createdBy          User?                  @relation("ChecklistRuleCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  checklistItems     JobDocumentChecklist[]
+
+  @@index([documentType, isActive])
+  @@index([mode, destinationCountryId, destinationPortId, isActive])
+  @@map("document_checklist_rules")
+}
+
+model Document {
+  id                 String         @id @default(uuid()) @db.Uuid
+  jobId              String         @map("job_id") @db.Uuid
+  documentType       String         @map("document_type") @db.VarChar(80)
+  documentTemplateId String?        @map("document_template_id") @db.Uuid
+  title              String         @db.VarChar(200)
+  currentVersionId   String?        @map("current_version_id") @db.Uuid
+  status             DocumentStatus @default(DRAFT)
+  isArchived         Boolean        @default(false) @map("is_archived")
+  createdById        String?        @map("created_by_id") @db.Uuid
+  createdAt          DateTime       @default(now()) @map("created_at")
+  updatedAt          DateTime       @updatedAt @map("updated_at")
+
+  job                 Job                    @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  documentTemplate    DocumentTemplate?      @relation(fields: [documentTemplateId], references: [id], onDelete: Restrict)
+  createdBy           User?                  @relation("DocumentCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  currentVersion      DocumentVersion?       @relation("DocumentCurrentVersion", fields: [currentVersionId, id], references: [id, documentId], onDelete: Restrict)
+  versions            DocumentVersion[]      @relation("DocumentVersions")
+  checklistsSatisfied JobDocumentChecklist[] @relation("ChecklistSatisfiedDocument")
+  proofOfDeliveries   ProofOfDelivery[]      @relation("PodDocument")
+
+  @@unique([id, jobId])
+  @@unique([currentVersionId, id])
+  @@index([jobId, documentType])
+  @@index([jobId, status, isArchived])
+  @@map("documents")
+}
+
+model DocumentVersion {
+  id               String                @id @default(uuid()) @db.Uuid
+  documentId       String                @map("document_id") @db.Uuid
+  versionNo        Int                   @map("version_no")
+  originalFilename String                @map("original_filename") @db.VarChar(255)
+  storageProvider  String                @map("storage_provider") @db.VarChar(40)
+  storageKey       String                @map("storage_key") @db.VarChar(500)
+  mimeType         String                @map("mime_type") @db.VarChar(120)
+  fileSizeBytes    BigInt                @map("file_size_bytes")
+  checksumSha256   String                @map("checksum_sha256") @db.Char(64)
+  status           DocumentVersionStatus @default(PENDING_VERIFICATION)
+  rejectionReason  String?               @map("rejection_reason") @db.Text
+  verifiedById     String?               @map("verified_by_id") @db.Uuid
+  verifiedAt       DateTime?             @map("verified_at")
+  uploadedById     String                @map("uploaded_by_id") @db.Uuid
+  uploadedAt       DateTime              @default(now()) @map("uploaded_at")
+  supersededAt     DateTime?             @map("superseded_at")
+
+  document                 Document                 @relation("DocumentVersions", fields: [documentId], references: [id], onDelete: Restrict)
+  currentForDocument       Document?                @relation("DocumentCurrentVersion")
+  uploadedBy               User                     @relation("DocumentVersionUploadedBy", fields: [uploadedById], references: [id], onDelete: Restrict)
+  verifiedBy               User?                    @relation("DocumentVersionVerifiedBy", fields: [verifiedById], references: [id], onDelete: Restrict)
+  proofOfDeliveries        ProofOfDelivery[]        @relation("PodDocumentVersion")
+  podVerificationHistories PodVerificationHistory[]
+
+  @@unique([documentId, versionNo])
+  @@unique([id, documentId])
+  @@index([documentId, status])
+  @@map("document_versions")
+}
+
+model JobDocumentChecklist {
+  id                   String                @id @default(uuid()) @db.Uuid
+  jobId                String                @map("job_id") @db.Uuid
+  checklistRuleId      String?               @map("checklist_rule_id") @db.Uuid
+  documentType         String                @map("document_type") @db.VarChar(80)
+  isMandatory          Boolean               @default(true) @map("is_mandatory")
+  allowWaiver          Boolean               @default(false) @map("allow_waiver")
+  status               ChecklistItemStatus   @default(PENDING)
+  satisfiedDocumentId  String?               @map("satisfied_document_id") @db.Uuid
+  waiverStatus         ChecklistWaiverStatus @default(NONE) @map("waiver_status")
+  waiverReason         String?               @map("waiver_reason") @db.Text
+  waiverDecisionReason String?               @map("waiver_decision_reason") @db.Text
+  waiverRequestedById  String?               @map("waiver_requested_by_id") @db.Uuid
+  waiverRequestedAt    DateTime?             @map("waiver_requested_at")
+  waiverApprovedById   String?               @map("waiver_approved_by_id") @db.Uuid
+  waiverApprovedAt     DateTime?             @map("waiver_approved_at")
+  createdAt            DateTime              @default(now()) @map("created_at")
+  updatedAt            DateTime              @updatedAt @map("updated_at")
+
+  job               Job                    @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  checklistRule     DocumentChecklistRule? @relation(fields: [checklistRuleId], references: [id], onDelete: Restrict)
+  satisfiedDocument Document?              @relation("ChecklistSatisfiedDocument", fields: [satisfiedDocumentId, jobId], references: [id, jobId], onDelete: Restrict)
+  waiverRequestedBy User?                  @relation("ChecklistWaiverRequestedBy", fields: [waiverRequestedById], references: [id], onDelete: Restrict)
+  waiverApprovedBy  User?                  @relation("ChecklistWaiverApprovedBy", fields: [waiverApprovedById], references: [id], onDelete: Restrict)
+  waiverLogs        JobDocumentWaiverLog[]
+
+  @@unique([jobId, documentType])
+  @@index([jobId, isMandatory, status])
+  @@map("job_document_checklists")
+}
+
+model JobDocumentWaiverLog {
+  id              String                @id @default(uuid()) @db.Uuid
+  checklistItemId String                @map("checklist_item_id") @db.Uuid
+  action          ChecklistWaiverAction
+  actedById       String                @map("acted_by_id") @db.Uuid
+  reason          String                @db.Text
+  actedAt         DateTime              @default(now()) @map("acted_at")
+
+  checklistItem JobDocumentChecklist @relation(fields: [checklistItemId], references: [id], onDelete: Restrict)
+  actedBy       User                 @relation("WaiverLogActedBy", fields: [actedById], references: [id], onDelete: Restrict)
+
+  @@index([checklistItemId, actedAt])
+  @@index([actedById])
+  @@map("job_document_waiver_logs")
+}
+
+model MilestoneType {
+  id                      String         @id @default(uuid()) @db.Uuid
+  code                    String         @unique @db.VarChar(50)
+  name                    String         @db.VarChar(150)
+  mode                    TransportMode?
+  defaultSequence         Int            @map("default_sequence")
+  allowMultiple           Boolean        @default(false) @map("allow_multiple")
+  isMandatoryForClosure   Boolean        @default(false) @map("is_mandatory_for_closure")
+  notifyCustomerByDefault Boolean        @default(false) @map("notify_customer_by_default")
+  notificationTemplateId  String?        @map("notification_template_id") @db.Uuid
+  isActive                Boolean        @default(true) @map("is_active")
+  createdAt               DateTime       @default(now()) @map("created_at")
+  updatedAt               DateTime       @updatedAt @map("updated_at")
+
+  notificationTemplate NotificationTemplate? @relation(fields: [notificationTemplateId], references: [id], onDelete: Restrict)
+  jobMilestones        JobMilestone[]
+
+  @@index([mode, isActive, defaultSequence])
+  @@map("milestone_types")
+}
+
+model JobMilestone {
+  id              String          @id @default(uuid()) @db.Uuid
+  jobId           String          @map("job_id") @db.Uuid
+  milestoneTypeId String          @map("milestone_type_id") @db.Uuid
+  occurrenceNo    Int             @default(1) @map("occurrence_no")
+  sequenceNo      Int             @map("sequence_no")
+  status          MilestoneStatus @default(PENDING)
+  expectedAt      DateTime?       @map("expected_at")
+  actualAt        DateTime?       @map("actual_at")
+  location        String?         @db.VarChar(200)
+  remarks         String?         @db.Text
+  isMandatory     Boolean         @default(false) @map("is_mandatory")
+  notifyCustomer  Boolean         @default(false) @map("notify_customer")
+  createdById     String?         @map("created_by_id") @db.Uuid
+  updatedById     String?         @map("updated_by_id") @db.Uuid
+  createdAt       DateTime        @default(now()) @map("created_at")
+  updatedAt       DateTime        @updatedAt @map("updated_at")
+
+  job           Job                    @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  milestoneType MilestoneType          @relation(fields: [milestoneTypeId], references: [id], onDelete: Restrict)
+  createdBy     User?                  @relation("JobMilestoneCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedBy     User?                  @relation("JobMilestoneUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  history       JobMilestoneHistory[]
+  notifications CustomerNotification[]
+
+  @@index([jobId, status, sequenceNo])
+  @@index([jobId, milestoneTypeId])
+  @@map("job_milestones")
+}
+
+model JobMilestoneHistory {
+  id             String              @id @default(uuid()) @db.Uuid
+  jobMilestoneId String              @map("job_milestone_id") @db.Uuid
+  changeType     MilestoneChangeType @map("change_type")
+  previousValues Json?               @map("previous_values")
+  newValues      Json                @map("new_values")
+  reason         String?             @db.Text
+  changedById    String              @map("changed_by_id") @db.Uuid
+  changedAt      DateTime            @default(now()) @map("changed_at")
+
+  jobMilestone JobMilestone @relation(fields: [jobMilestoneId], references: [id], onDelete: Restrict)
+  changedBy    User         @relation("MilestoneHistoryChangedBy", fields: [changedById], references: [id], onDelete: Restrict)
+
+  @@index([jobMilestoneId, changedAt])
+  @@index([changedById])
+  @@map("job_milestone_history")
+}
+
+model ProofOfDelivery {
+  id                String    @id @default(uuid()) @db.Uuid
+  jobId             String    @map("job_id") @db.Uuid
+  documentId        String    @map("document_id") @db.Uuid
+  documentVersionId String    @map("document_version_id") @db.Uuid
+  status            PodStatus @default(PENDING_VERIFICATION)
+  uploadedById      String    @map("uploaded_by_id") @db.Uuid
+  uploadedAt        DateTime  @default(now()) @map("uploaded_at")
+  verifiedById      String?   @map("verified_by_id") @db.Uuid
+  verifiedAt        DateTime? @map("verified_at")
+  rejectionReason   String?   @map("rejection_reason") @db.Text
+  remarks           String?   @db.Text
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  job                 Job                      @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  document            Document                 @relation("PodDocument", fields: [documentId, jobId], references: [id, jobId], onDelete: Restrict)
+  documentVersion     DocumentVersion          @relation("PodDocumentVersion", fields: [documentVersionId, documentId], references: [id, documentId], onDelete: Restrict)
+  uploadedBy          User                     @relation("PodUploadedBy", fields: [uploadedById], references: [id], onDelete: Restrict)
+  verifiedBy          User?                    @relation("PodVerifiedBy", fields: [verifiedById], references: [id], onDelete: Restrict)
+  verificationHistory PodVerificationHistory[]
+  notifications       CustomerNotification[]
+
+  @@index([jobId, status])
+  @@index([documentId, documentVersionId])
+  @@map("proof_of_deliveries")
+}
+
+model PodVerificationHistory {
+  id                String                @id @default(uuid()) @db.Uuid
+  proofOfDeliveryId String                @map("proof_of_delivery_id") @db.Uuid
+  documentVersionId String                @map("document_version_id") @db.Uuid
+  action            PodVerificationAction
+  fromStatus        PodStatus?            @map("from_status")
+  toStatus          PodStatus             @map("to_status")
+  reason            String?               @db.Text
+  actedById         String                @map("acted_by_id") @db.Uuid
+  actedAt           DateTime              @default(now()) @map("acted_at")
+
+  proofOfDelivery ProofOfDelivery @relation(fields: [proofOfDeliveryId], references: [id], onDelete: Restrict)
+  documentVersion DocumentVersion @relation(fields: [documentVersionId], references: [id], onDelete: Restrict)
+  actedBy         User            @relation("PodHistoryActedBy", fields: [actedById], references: [id], onDelete: Restrict)
+
+  @@index([proofOfDeliveryId, actedAt])
+  @@index([actedById])
+  @@map("pod_verification_history")
+}
+
+model CustomerNotification {
+  id                     String                        @id @default(uuid()) @db.Uuid
+  jobId                  String                        @map("job_id") @db.Uuid
+  customerId             String                        @map("customer_id") @db.Uuid
+  eventType              CustomerNotificationEventType @map("event_type")
+  notificationTemplateId String?                       @map("notification_template_id") @db.Uuid
+  jobMilestoneId         String?                       @map("job_milestone_id") @db.Uuid
+  proofOfDeliveryId      String?                       @map("proof_of_delivery_id") @db.Uuid
+  recipientName          String?                       @map("recipient_name") @db.VarChar(150)
+  recipientEmail         String?                       @map("recipient_email") @db.VarChar(255)
+  skipReason             String?                       @map("skip_reason") @db.VarChar(120)
+  subjectSnapshot        String                        @map("subject_snapshot") @db.VarChar(500)
+  payloadSnapshot        Json                          @map("payload_snapshot")
+  idempotencyKey         String                        @unique @map("idempotency_key") @db.VarChar(160)
+  deliveryStatus         NotificationDeliveryStatus    @default(QUEUED) @map("delivery_status")
+  retryCount             Int                           @default(0) @map("retry_count")
+  maxRetries             Int                           @default(5) @map("max_retries")
+  nextRetryAt            DateTime?                     @map("next_retry_at")
+  claimedAt              DateTime?                     @map("claimed_at")
+  claimedBy              String?                       @map("claimed_by") @db.VarChar(120)
+  leaseExpiresAt         DateTime?                     @map("lease_expires_at")
+  lastError              String?                       @map("last_error") @db.Text
+  queuedAt               DateTime                      @default(now()) @map("queued_at")
+  acceptedAt             DateTime?                     @map("accepted_at")
+  deliveredAt            DateTime?                     @map("delivered_at")
+  createdById            String?                       @map("created_by_id") @db.Uuid
+  createdAt              DateTime                      @default(now()) @map("created_at")
+  updatedAt              DateTime                      @updatedAt @map("updated_at")
+
+  job                  Job                           @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  customer             Customer                      @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  notificationTemplate NotificationTemplate?         @relation(fields: [notificationTemplateId], references: [id], onDelete: Restrict)
+  jobMilestone         JobMilestone?                 @relation(fields: [jobMilestoneId], references: [id], onDelete: Restrict)
+  proofOfDelivery      ProofOfDelivery?              @relation(fields: [proofOfDeliveryId], references: [id], onDelete: Restrict)
+  createdBy            User?                         @relation("CustomerNotificationCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  deliveryAttempts     NotificationDeliveryAttempt[]
+
+  @@index([jobId, eventType])
+  @@index([deliveryStatus, nextRetryAt, leaseExpiresAt])
+  @@index([customerId, createdAt])
+  @@map("customer_notifications")
+}
+
+model NotificationDeliveryAttempt {
+  id                     String                     @id @default(uuid()) @db.Uuid
+  customerNotificationId String                     @map("customer_notification_id") @db.Uuid
+  attemptNo              Int                        @map("attempt_no")
+  status                 NotificationDeliveryStatus
+  providerMessageId      String?                    @map("provider_message_id") @db.VarChar(255)
+  smtpResponse           String?                    @map("smtp_response") @db.Text
+  errorMessage           String?                    @map("error_message") @db.Text
+  attemptedAt            DateTime                   @default(now()) @map("attempted_at")
+
+  customerNotification CustomerNotification @relation(fields: [customerNotificationId], references: [id], onDelete: Restrict)
+
+  @@unique([customerNotificationId, attemptNo])
+  @@index([customerNotificationId, attemptedAt])
+  @@map("notification_delivery_attempts")
+}
+
+// ============================================================================
+// Phase 3A.4: General Ledger Core Schema
+// ============================================================================
+
+enum JournalEntryStatus {
+  DRAFT
+  PENDING_APPROVAL
+  POSTED
+  REVERSED
+  VOIDED
+}
+
+enum JournalSourceType {
+  MANUAL
+  REVERSAL
+  AR_INVOICE
+  AR_RECEIPT
+  AP_BILL
+  AP_PAYMENT
+  ACCRUAL
+  ACCRUAL_REVERSAL
+  FX_REVALUATION
+  PERIOD_CLOSE
+}
+
+model JournalEntry {
+  id                   String             @id @default(uuid()) @db.Uuid
+  entryNumber          String?            @unique @map("entry_number") @db.VarChar(40)
+  entryDate            DateTime           @map("entry_date") @db.Date
+  postingDate          DateTime?          @map("posting_date") @db.Date
+  fiscalYearId         String             @map("fiscal_year_id") @db.Uuid
+  accountingPeriodId   String             @map("accounting_period_id") @db.Uuid
+  branchId             String?            @map("branch_id") @db.Uuid
+  sourceType           JournalSourceType  @default(MANUAL) @map("source_type")
+  sourceEntityId       String?            @map("source_entity_id") @db.Uuid
+  sourceEventType      String?            @map("source_event_type") @db.VarChar(50)
+  sourceReference      String?            @map("source_reference") @db.VarChar(80)
+  idempotencyKey       String?            @map("idempotency_key") @db.VarChar(120)
+  currencyId           String             @map("currency_id") @db.Uuid
+  baseCurrencyId       String             @map("base_currency_id") @db.Uuid
+  exchangeRate         Decimal            @default(1) @map("exchange_rate") @db.Decimal(18, 6)
+  exchangeRateId       String?            @map("exchange_rate_id") @db.Uuid
+  isManualRateOverride Boolean            @default(false) @map("is_manual_rate_override")
+  description          String             @db.Text
+  status               JournalEntryStatus @default(DRAFT)
+  totalDebitBase       Decimal            @default(0) @map("total_debit_base") @db.Decimal(20, 6)
+  totalCreditBase      Decimal            @default(0) @map("total_credit_base") @db.Decimal(20, 6)
+  reversedEntryId      String?            @map("reversed_entry_id") @db.Uuid
+  reversalReason       String?            @map("reversal_reason") @db.Text
+  createdById          String             @map("created_by_id") @db.Uuid
+  postedById           String?            @map("posted_by_id") @db.Uuid
+  postedAt             DateTime?          @map("posted_at")
+  voidedById           String?            @map("voided_by_id") @db.Uuid
+  voidedAt             DateTime?          @map("voided_at")
+  voidReason           String?            @map("void_reason") @db.Text
+  createdAt            DateTime           @default(now()) @map("created_at")
+  updatedAt            DateTime           @updatedAt @map("updated_at")
+
+  fiscalYear       FiscalYear         @relation(fields: [fiscalYearId], references: [id], onDelete: Restrict)
+  accountingPeriod AccountingPeriod   @relation(fields: [accountingPeriodId, fiscalYearId], references: [id, fiscalYearId], onDelete: Restrict)
+  branch           Branch?            @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  currency         Currency           @relation("JournalEntryCurrency", fields: [currencyId], references: [id], onDelete: Restrict)
+  baseCurrency     Currency           @relation("JournalEntryBaseCurrency", fields: [baseCurrencyId], references: [id], onDelete: Restrict)
+  exchangeRateRef  ExchangeRate?      @relation(fields: [exchangeRateId], references: [id], onDelete: Restrict)
+  reversedEntry    JournalEntry?      @relation("JournalEntryReversal", fields: [reversedEntryId], references: [id], onDelete: Restrict)
+  reversalEntries  JournalEntry[]     @relation("JournalEntryReversal")
+  createdBy        User               @relation("JournalEntryCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  postedBy         User?              @relation("JournalEntryPostedBy", fields: [postedById], references: [id], onDelete: Restrict)
+  voidedBy         User?              @relation("JournalEntryVoidedBy", fields: [voidedById], references: [id], onDelete: Restrict)
+  lines               JournalEntryLine[]
+  approvalRequests    ApprovalRequest[]
+  apBillSource        ApBill?            @relation("ApBillJournal")
+  apBillReversal      ApBill?            @relation("ApBillReversalJournal")
+  apPaymentSource     ApPayment?         @relation("ApPaymentJournal")
+  apPaymentReversal   ApPayment?         @relation("ApPaymentReversalJournal")
+
+  @@index([accountingPeriodId, status])
+  @@index([fiscalYearId, status])
+  @@index([entryDate, status])
+  @@index([postingDate, status])
+  @@index([sourceType, sourceEntityId])
+  @@index([reversedEntryId])
+  @@map("journal_entries")
+}
+
+model JournalEntryLine {
+  id                   String   @id @default(uuid()) @db.Uuid
+  journalEntryId       String   @map("journal_entry_id") @db.Uuid
+  lineNumber           Int      @map("line_number")
+  accountId            String   @map("account_id") @db.Uuid
+  description          String?  @db.VarChar(300)
+  debitAmount          Decimal  @default(0) @map("debit_amount") @db.Decimal(20, 6)
+  creditAmount         Decimal  @default(0) @map("credit_amount") @db.Decimal(20, 6)
+  debitBase            Decimal  @default(0) @map("debit_base") @db.Decimal(20, 6)
+  creditBase           Decimal  @default(0) @map("credit_base") @db.Decimal(20, 6)
+  isRoundingAdjustment Boolean  @default(false) @map("is_rounding_adjustment")
+  isFxSettlementLine   Boolean  @default(false) @map("is_fx_settlement_line")
+  jobId                String?  @map("job_id") @db.Uuid
+  customerId           String?  @map("customer_id") @db.Uuid
+  vendorId             String?  @map("vendor_id") @db.Uuid
+  taxTypeId            String?  @map("tax_type_id") @db.Uuid
+  chargeCodeId         String?  @map("charge_code_id") @db.Uuid
+  reversedLineId       String?  @map("reversed_line_id") @db.Uuid
+  createdAt            DateTime @default(now()) @map("created_at")
+
+  journalEntry  JournalEntry       @relation(fields: [journalEntryId], references: [id], onDelete: Restrict)
+  account       ChartOfAccount     @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  job           Job?               @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  customer      Customer?          @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  vendor        Vendor?            @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  taxType       TaxType?           @relation(fields: [taxTypeId], references: [id], onDelete: Restrict)
+  chargeCode    ChargeCode?        @relation(fields: [chargeCodeId], references: [id], onDelete: Restrict)
+  reversedLine  JournalEntryLine?  @relation("JournalEntryLineReversal", fields: [reversedLineId], references: [id], onDelete: Restrict)
+  reversalLines JournalEntryLine[] @relation("JournalEntryLineReversal")
+
+  @@unique([journalEntryId, lineNumber])
+  @@unique([journalEntryId, reversedLineId])
+  @@index([accountId, journalEntryId])
+  @@index([jobId])
+  @@index([customerId])
+  @@index([vendorId])
+  @@map("journal_entry_lines")
+}
+
+// =============================================================================
+// Phase 3B.2-E: Accounts Payable (AP) Enums & Models
+// =============================================================================
+
+enum ApBillStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  POSTED
+  VOIDED
+  REVERSED
+}
+
+enum ApBillMatchStatus {
+  UNMATCHED
+  MATCHED
+  MISMATCHED
+  OVERRIDDEN
+}
+
+enum ApPaymentStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  POSTED
+  VOIDED
+  REVERSED
+}
+
+enum ApPaymentMethod {
+  BANK_TRANSFER
+  WIRE
+  CHEQUE
+  CASH
+  OTHER
+}
+
+enum ApAllocationStatus {
+  ACTIVE
+  CANCELLED
+  REVERSED
+}
+
+enum ApPaymentBatchStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  PROCESSING
+  AWAITING_APPROVAL
+  COMPLETED
+  PARTIALLY_FAILED
+  FAILED
+  CANCELLED
+}
+
+enum ApPaymentBatchItemStatus {
+  PENDING
+  GENERATED
+  PENDING_APPROVAL
+  APPROVED
+  POSTED
+  FAILED
+}
+
+model ApBill {
+  id                     String            @id @default(uuid()) @db.Uuid
+  billNumber             String?           @unique @map("bill_number") @db.VarChar(40)
+  vendorId               String            @map("vendor_id") @db.Uuid
+  vendorInvoiceNumber    String            @map("vendor_invoice_number") @db.VarChar(80)
+  normalizedInvoiceKey   String            @map("normalized_invoice_key") @db.VarChar(80)
+  invoiceDate            DateTime          @map("invoice_date") @db.Date
+  dueDate                DateTime?         @map("due_date") @db.Date
+  postingDate            DateTime?         @map("posting_date") @db.Date
+  currencyId             String            @map("currency_id") @db.Uuid
+  baseCurrencyId         String            @map("base_currency_id") @db.Uuid
+  exchangeRate           Decimal           @map("exchange_rate") @db.Decimal(18, 6)
+  jobId                  String?           @map("job_id") @db.Uuid
+  subtotalAmount         Decimal           @map("subtotal_amount") @db.Decimal(20, 6)
+  taxAmount              Decimal           @default(0) @map("tax_amount") @db.Decimal(20, 6)
+  totalAmount            Decimal           @map("total_amount") @db.Decimal(20, 6)
+  subtotalBase           Decimal           @map("subtotal_base") @db.Decimal(20, 6)
+  taxBase                Decimal           @default(0) @map("tax_base") @db.Decimal(20, 6)
+  roundingBase           Decimal           @default(0) @map("rounding_base") @db.Decimal(20, 6)
+  totalBase              Decimal           @map("total_base") @db.Decimal(20, 6)
+  status                 ApBillStatus      @default(DRAFT)
+  matchStatus            ApBillMatchStatus @default(UNMATCHED) @map("match_status")
+  matchNotes             String?           @map("match_notes") @db.Text
+  journalEntryId         String?           @unique @map("journal_entry_id") @db.Uuid
+  reversalJournalEntryId String?           @unique @map("reversal_journal_entry_id") @db.Uuid
+  submittedById          String?           @map("submitted_by_id") @db.Uuid
+  submittedAt            DateTime?         @map("submitted_at")
+  approvedById           String?           @map("approved_by_id") @db.Uuid
+  approvedAt             DateTime?         @map("approved_at")
+  postedById             String?           @map("posted_by_id") @db.Uuid
+  postedAt               DateTime?         @map("posted_at")
+  reversedById           String?           @map("reversed_by_id") @db.Uuid
+  reversedAt             DateTime?         @map("reversed_at")
+  reversalReason         String?           @map("reversal_reason") @db.Text
+  notes                  String?           @db.Text
+  createdById            String            @map("created_by_id") @db.Uuid
+  updatedById            String?           @map("updated_by_id") @db.Uuid
+  createdAt              DateTime          @default(now()) @map("created_at")
+  updatedAt              DateTime          @updatedAt @map("updated_at")
+
+  vendor               Vendor                @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  currency             Currency              @relation("ApBillCurrency", fields: [currencyId], references: [id], onDelete: Restrict)
+  baseCurrency         Currency              @relation("ApBillBaseCurrency", fields: [baseCurrencyId], references: [id], onDelete: Restrict)
+  job                  Job?                  @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  journalEntry         JournalEntry?         @relation("ApBillJournal", fields: [journalEntryId], references: [id], onDelete: Restrict)
+  reversalJournalEntry JournalEntry?         @relation("ApBillReversalJournal", fields: [reversalJournalEntryId], references: [id], onDelete: Restrict)
+  createdBy            User                  @relation("ApBillCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  updatedBy            User?                 @relation("ApBillUpdatedBy", fields: [updatedById], references: [id], onDelete: Restrict)
+  submittedBy          User?                 @relation("ApBillSubmittedBy", fields: [submittedById], references: [id], onDelete: Restrict)
+  approvedBy           User?                 @relation("ApBillApprovedBy", fields: [approvedById], references: [id], onDelete: Restrict)
+  postedBy             User?                 @relation("ApBillPostedBy", fields: [postedById], references: [id], onDelete: Restrict)
+  reversedBy           User?                 @relation("ApBillReversedBy", fields: [reversedById], references: [id], onDelete: Restrict)
+  lines                ApBillLine[]
+  allocations          ApPaymentAllocation[]
+  batchItems           ApPaymentBatchItem[]
+  approvalRequests     ApprovalRequest[]
+
+  @@unique([id, vendorId, currencyId])
+  @@index([vendorId, status])
+  @@index([vendorId, normalizedInvoiceKey])
+  @@index([status, dueDate])
+  @@index([jobId])
+  @@map("ap_bills")
+}
+
+model ApBillLine {
+  id               String   @id @default(uuid()) @db.Uuid
+  billId           String   @map("bill_id") @db.Uuid
+  lineNumber       Int      @map("line_number")
+  chargeCodeId     String?  @map("charge_code_id") @db.Uuid
+  expenseAccountId String   @map("expense_account_id") @db.Uuid
+  jobId            String?  @map("job_id") @db.Uuid
+  description      String   @db.VarChar(500)
+  quantity         Decimal  @db.Decimal(18, 4)
+  unitPrice        Decimal  @map("unit_price") @db.Decimal(20, 6)
+  lineAmount       Decimal  @map("line_amount") @db.Decimal(20, 6)
+  lineBase         Decimal  @map("line_base") @db.Decimal(20, 6)
+  taxTypeId             String?  @map("tax_type_id") @db.Uuid
+  taxPercentageSnapshot Decimal? @map("tax_percentage_snapshot") @db.Decimal(6, 3)
+  taxAccountId          String?  @map("tax_account_id") @db.Uuid
+  taxAmount        Decimal  @default(0) @map("tax_amount") @db.Decimal(20, 6)
+  taxBase          Decimal  @default(0) @map("tax_base") @db.Decimal(20, 6)
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  bill           ApBill          @relation(fields: [billId], references: [id], onDelete: Cascade)
+  chargeCode     ChargeCode?     @relation(fields: [chargeCodeId], references: [id], onDelete: Restrict)
+  expenseAccount ChartOfAccount  @relation("ApBillLineExpenseAccount", fields: [expenseAccountId], references: [id], onDelete: Restrict)
+  job            Job?            @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  taxType        TaxType?        @relation(fields: [taxTypeId], references: [id], onDelete: Restrict)
+  taxAccount     ChartOfAccount? @relation("ApBillLineTaxAccount", fields: [taxAccountId], references: [id], onDelete: Restrict)
+
+  @@unique([billId, lineNumber])
+  @@index([billId])
+  @@index([jobId])
+  @@map("ap_bill_lines")
+}
+
+model ApPaymentBatch {
+  id            String               @id @default(uuid()) @db.Uuid
+  batchNumber   String               @unique @map("batch_number") @db.VarChar(40)
+  paymentDate   DateTime             @map("payment_date") @db.Date
+  paymentMethod ApPaymentMethod      @map("payment_method")
+  status        ApPaymentBatchStatus @default(DRAFT)
+  notes         String?              @db.Text
+  createdById   String               @map("created_by_id") @db.Uuid
+  approvedById  String?              @map("approved_by_id") @db.Uuid
+  approvedAt    DateTime?            @map("approved_at")
+  executedById  String?              @map("executed_by_id") @db.Uuid
+  executedAt    DateTime?            @map("executed_at")
+  createdAt     DateTime             @default(now()) @map("created_at")
+  updatedAt     DateTime             @updatedAt @map("updated_at")
+
+  createdBy        User                 @relation("ApBatchCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  approvedBy       User?                @relation("ApBatchApprovedBy", fields: [approvedById], references: [id], onDelete: Restrict)
+  executedBy       User?                @relation("ApBatchExecutedBy", fields: [executedById], references: [id], onDelete: Restrict)
+  items            ApPaymentBatchItem[]
+  payments         ApPayment[]
+  approvalRequests ApprovalRequest[]
+
+  @@index([status, paymentDate])
+  @@map("ap_payment_batches")
+}
+
+model ApPayment {
+  id                     String          @id @default(uuid()) @db.Uuid
+  paymentNumber          String?         @unique @map("payment_number") @db.VarChar(40)
+  vendorId               String          @map("vendor_id") @db.Uuid
+  currencyId             String          @map("currency_id") @db.Uuid
+  baseCurrencyId         String          @map("base_currency_id") @db.Uuid
+  exchangeRate           Decimal         @map("exchange_rate") @db.Decimal(18, 6)
+  paymentDate            DateTime        @map("payment_date") @db.Date
+  amount                 Decimal         @db.Decimal(20, 6)
+  amountBase             Decimal         @map("amount_base") @db.Decimal(20, 6)
+  paymentMethod          ApPaymentMethod @map("payment_method")
+  referenceNo            String?         @map("reference_no") @db.VarChar(100)
+  bankGlAccountId        String          @map("bank_gl_account_id") @db.Uuid
+  batchId                String?         @map("batch_id") @db.Uuid
+  status                 ApPaymentStatus @default(DRAFT)
+  journalEntryId         String?         @unique @map("journal_entry_id") @db.Uuid
+  reversalJournalEntryId String?         @unique @map("reversal_journal_entry_id") @db.Uuid
+  submittedById          String?         @map("submitted_by_id") @db.Uuid
+  submittedAt            DateTime?       @map("submitted_at")
+  approvedById           String?         @map("approved_by_id") @db.Uuid
+  approvedAt             DateTime?       @map("approved_at")
+  postedById             String?         @map("posted_by_id") @db.Uuid
+  postedAt               DateTime?       @map("posted_at")
+  reversedById           String?         @map("reversed_by_id") @db.Uuid
+  reversedAt             DateTime?       @map("reversed_at")
+  reversalReason         String?         @map("reversal_reason") @db.Text
+  notes                  String?         @db.Text
+  createdById            String          @map("created_by_id") @db.Uuid
+  updatedById            String?         @map("updated_by_id") @db.Uuid
+  createdAt              DateTime        @default(now()) @map("created_at")
+  updatedAt              DateTime        @updatedAt @map("updated_at")
+
+  vendor               Vendor                @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  currency             Currency              @relation("ApPaymentCurrency", fields: [currencyId], references: [id], onDelete: Restrict)
+  baseCurrency         Currency              @relation("ApPaymentBaseCurrency", fields: [baseCurrencyId], references: [id], onDelete: Restrict)
+  bankGlAccount        ChartOfAccount        @relation("ApPaymentBankGlAccount", fields: [bankGlAccountId], references: [id], onDelete: Restrict)
+  batch                ApPaymentBatch?       @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  journalEntry         JournalEntry?         @relation("ApPaymentJournal", fields: [journalEntryId], references: [id], onDelete: Restrict)
+  reversalJournalEntry JournalEntry?         @relation("ApPaymentReversalJournal", fields: [reversalJournalEntryId], references: [id], onDelete: Restrict)
+  createdBy            User                  @relation("ApPaymentCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  updatedBy            User?                 @relation("ApPaymentUpdatedBy", fields: [updatedById], references: [id], onDelete: Restrict)
+  submittedBy          User?                 @relation("ApPaymentSubmittedBy", fields: [submittedById], references: [id], onDelete: Restrict)
+  approvedBy           User?                 @relation("ApPaymentApprovedBy", fields: [approvedById], references: [id], onDelete: Restrict)
+  postedBy             User?                 @relation("ApPaymentPostedBy", fields: [postedById], references: [id], onDelete: Restrict)
+  reversedBy           User?                 @relation("ApPaymentReversedBy", fields: [reversedById], references: [id], onDelete: Restrict)
+  allocations          ApPaymentAllocation[]
+  settledBatchItems    ApPaymentBatchItem[]  @relation("ApPaymentBatchItemGeneratedPayment")
+  approvalRequests     ApprovalRequest[]
+
+  @@unique([id, batchId, vendorId, currencyId, bankGlAccountId, paymentMethod])
+  @@index([vendorId, status])
+  @@index([batchId])
+  @@index([paymentDate])
+  @@map("ap_payments")
+}
+
+model ApPaymentAllocation {
+  id                     String             @id @default(uuid()) @db.Uuid
+  paymentId              String             @map("payment_id") @db.Uuid
+  billId                 String             @map("bill_id") @db.Uuid
+  allocatedAmount        Decimal            @map("allocated_amount") @db.Decimal(20, 6)
+  allocatedBillBase      Decimal?           @map("allocated_bill_base") @db.Decimal(20, 6)
+  allocatedPaymentBase   Decimal?           @map("allocated_payment_base") @db.Decimal(20, 6)
+  rateFxBase             Decimal?           @map("rate_fx_base") @db.Decimal(20, 6)
+  allocationResidualBase Decimal?           @map("allocation_residual_base") @db.Decimal(20, 6)
+  fxGainLossBase         Decimal?           @map("fx_gain_loss_base") @db.Decimal(20, 6)
+  status                 ApAllocationStatus @default(ACTIVE)
+  createdAt              DateTime           @default(now()) @map("created_at")
+  updatedAt              DateTime           @updatedAt @map("updated_at")
+
+  payment ApPayment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  bill    ApBill    @relation(fields: [billId], references: [id], onDelete: Restrict)
+
+  @@index([paymentId, status])
+  @@index([billId, status])
+  @@map("ap_payment_allocations")
+}
+
+model ApPaymentBatchItem {
+  id                 String                   @id @default(uuid()) @db.Uuid
+  batchId            String                   @map("batch_id") @db.Uuid
+  billId             String                   @map("bill_id") @db.Uuid
+  vendorId           String                   @map("vendor_id") @db.Uuid
+  currencyId         String                   @map("currency_id") @db.Uuid
+  bankGlAccountId    String                   @map("bank_gl_account_id") @db.Uuid
+  paymentMethod      ApPaymentMethod          @map("payment_method")
+  scheduledAmount    Decimal                  @map("scheduled_amount") @db.Decimal(20, 6)
+  generatedPaymentId String?                  @map("generated_payment_id") @db.Uuid
+  itemStatus         ApPaymentBatchItemStatus @default(PENDING) @map("item_status")
+  errorMessage       String?                  @map("error_message") @db.Text
+  createdAt          DateTime                 @default(now()) @map("created_at")
+  updatedAt          DateTime                 @updatedAt @map("updated_at")
+
+  batch            ApPaymentBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  bill             ApBill         @relation(fields: [billId, vendorId, currencyId], references: [id, vendorId, currencyId], onDelete: Restrict)
+  vendor           Vendor         @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  currency         Currency       @relation(fields: [currencyId], references: [id], onDelete: Restrict)
+  bankGlAccount    ChartOfAccount @relation("ApBatchItemBankGlAccount", fields: [bankGlAccountId], references: [id], onDelete: Restrict)
+  generatedPayment ApPayment?     @relation("ApPaymentBatchItemGeneratedPayment", fields: [generatedPaymentId, batchId, vendorId, currencyId, bankGlAccountId, paymentMethod], references: [id, batchId, vendorId, currencyId, bankGlAccountId, paymentMethod], onDelete: Restrict)
+
+  @@unique([batchId, billId])
+  @@index([batchId, itemStatus])
+  @@index([generatedPaymentId])
+  @@map("ap_payment_batch_items")
+}

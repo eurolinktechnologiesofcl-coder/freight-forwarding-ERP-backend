@@ -1,0 +1,1297 @@
+import {
+  ConflictException,
+  Inject,
+  Injectable,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
+import {
+  LeadStatus,
+  NotificationDeliveryStatus,
+  Prisma,
+  TransportMode,
+} from '@prisma/client';
+import { PrismaService } from '../database/prisma.service.js';
+import {
+  EMAIL_PROVIDER,
+  type EmailProvider,
+} from '../notifications/email-provider.interface.js';
+import {
+  isValidEmailAddress,
+  renderTemplateString,
+} from '../notifications/template-renderer.js';
+import type { AssignLeadDto } from './dto/assign-lead.dto.js';
+import type { ConvertLeadDto } from './dto/convert-lead.dto.js';
+import type { CreateLeadDto } from './dto/create-lead.dto.js';
+import type { ListLeadsQueryDto } from './dto/list-leads-query.dto.js';
+import type { UpdateLeadDto } from './dto/update-lead.dto.js';
+
+export const LEAD_AGENT_NOTIFICATION_EVENT = 'LEAD_AGENT_NOTIFICATION';
+export const LEAD_NO_AGENT_MATCH_EVENT = 'LEAD_NO_AGENT_MATCH_ALERT';
+export const LEAD_FALLBACK_USER_SETTING_KEY = 'leads.fallback_alert_user_id';
+const STALE_QUEUED_THRESHOLD_MS = 5 * 60 * 1000;
+
+export interface PaginationMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+}
+
+export interface PaginatedResult<T> {
+  data: T[];
+  meta: PaginationMeta;
+}
+
+interface LockedActiveRow {
+  id: string;
+  is_active: boolean;
+}
+
+interface LockedStateRow {
+  id: string;
+  country_id: string;
+  is_active: boolean;
+}
+
+interface LockedCityRow {
+  id: string;
+  state_id: string;
+  country_id: string;
+  is_active: boolean;
+}
+
+interface LockedLeadRow {
+  id: string;
+  customer_name: string;
+  contact_person: string | null;
+  contact_email: string | null;
+  contact_phone: string | null;
+  origin: string;
+  destination: string;
+  mode: TransportMode;
+  cargo_description: string | null;
+  notes: string | null;
+  country_id: string;
+  state_id: string | null;
+  city_id: string | null;
+  status: LeadStatus;
+  assigned_to_id: string | null;
+  updated_at: Date;
+}
+
+export interface MatchedAgentResult {
+  agentId: string;
+  code: string;
+  name: string;
+  companyName: string | null;
+  emails: string[];
+  matchedCoverages: Array<{
+    id: string;
+    countryId: string;
+    stateId: string | null;
+    cityId: string | null;
+  }>;
+}
+
+interface ClaimedLeadDispatch {
+  logId: string;
+  agentId: string | null;
+  internalUserId: string | null;
+  recipientEmail: string;
+  subject: string;
+  body: string;
+}
+
+const LEAD_SELECT = {
+  id: true,
+  customerName: true,
+  contactPerson: true,
+  contactEmail: true,
+  contactPhone: true,
+  origin: true,
+  destination: true,
+  mode: true,
+  cargoDescription: true,
+  notes: true,
+  countryId: true,
+  stateId: true,
+  cityId: true,
+  status: true,
+  assignedToId: true,
+  createdById: true,
+  createdAt: true,
+  updatedAt: true,
+  country: {
+    select: { id: true, code: true, name: true, isActive: true },
+  },
+  state: {
+    select: { id: true, countryId: true, code: true, name: true, isActive: true },
+  },
+  city: {
+    select: { id: true, stateId: true, name: true, isActive: true },
+  },
+  assignedTo: {
+    select: { id: true, name: true, email: true, isActive: true },
+  },
+  enquiry: {
+    select: { id: true, enquiryNo: true, status: true },
+  },
+} satisfies Prisma.LeadSelect;
+
+@Injectable()
+export class LeadsService {
+  constructor(
+    private readonly prisma: PrismaService,
+    @Inject(EMAIL_PROVIDER) private readonly emailProvider: EmailProvider,
+  ) {}
+
+  async createLead(dto: CreateLeadDto, actorId: string) {
+    const countryId = dto.countryId;
+    const stateId = dto.stateId ?? null;
+    const cityId = dto.cityId ?? null;
+    const assignedToId = dto.assignedToId ?? null;
+
+    // Stage 1: Lock geography & user FOR SHARE, create Lead, claim QUEUED LeadEmailLogs
+    const stage1 = await this.prisma.$transaction(async (tx) => {
+      await this.lockAndValidateGeography(tx, { countryId, stateId, cityId });
+      if (assignedToId) {
+        await this.lockAndValidateActiveUser(tx, assignedToId);
+      }
+
+      const created = await tx.lead.create({
+        data: {
+          customerName: dto.customerName.trim(),
+          contactPerson: dto.contactPerson ?? null,
+          contactEmail: dto.contactEmail ?? null,
+          contactPhone: dto.contactPhone ?? null,
+          origin: dto.origin.trim(),
+          destination: dto.destination.trim(),
+          mode: dto.mode,
+          cargoDescription: dto.cargoDescription ?? null,
+          notes: dto.notes ?? null,
+          countryId,
+          stateId,
+          cityId,
+          status: LeadStatus.NEW,
+          assignedToId,
+          createdById: actorId,
+        },
+        select: LEAD_SELECT,
+      });
+
+      await this.writeAuditLog(tx, actorId, 'LEAD_CREATED', {
+        entityType: 'Lead',
+        entityId: created.id,
+        after: {
+          customerName: created.customerName,
+          origin: created.origin,
+          destination: created.destination,
+          mode: created.mode,
+          countryId: created.countryId,
+          stateId: created.stateId,
+          cityId: created.cityId,
+          status: created.status,
+        },
+      });
+
+      // Check existing claims (none on fresh create, keeps invariant uniform)
+      const matchedAgents = await this.findMatchingAgentsInTx(tx, {
+        countryId,
+        stateId,
+        cityId,
+      });
+
+      const templateVariables = this.buildTemplateVariables(created);
+      const claims: ClaimedLeadDispatch[] = [];
+      const warnings: string[] = [];
+      let configurationError: string | null = null;
+
+      if (matchedAgents.length > 0) {
+        const template = await tx.notificationTemplate.findFirst({
+          where: {
+            eventType: LEAD_AGENT_NOTIFICATION_EVENT,
+            channel: 'EMAIL',
+            isActive: true,
+          },
+          orderBy: { updatedAt: 'desc' },
+        });
+
+        if (!template) {
+          configurationError = `Missing active NotificationTemplate for ${LEAD_AGENT_NOTIFICATION_EVENT}`;
+        } else {
+          for (const agent of matchedAgents) {
+            if (agent.emails.length === 0) {
+              warnings.push(
+                `Matched agent ${agent.code} (${agent.agentId}) has no active email address`,
+              );
+              continue;
+            }
+            for (const email of agent.emails) {
+              if (!isValidEmailAddress(email)) {
+                warnings.push(
+                  `Matched agent ${agent.code} has invalid email address`,
+                );
+                continue;
+              }
+              const log = await tx.leadEmailLog.create({
+                data: {
+                  leadId: created.id,
+                  agentId: agent.agentId,
+                  notificationTemplateId: template.id,
+                  recipientEmail: email,
+                  deliveryStatus: NotificationDeliveryStatus.QUEUED,
+                },
+              });
+              claims.push({
+                logId: log.id,
+                agentId: agent.agentId,
+                internalUserId: null,
+                recipientEmail: email,
+                subject: renderTemplateString(
+                  template.subjectTemplate,
+                  templateVariables,
+                ).slice(0, 500),
+                body: renderTemplateString(
+                  template.bodyTemplate,
+                  templateVariables,
+                ),
+              });
+            }
+          }
+        }
+      } else {
+        await tx.lead.update({
+          where: { id: created.id },
+          data: { status: LeadStatus.NO_AGENT_MATCH },
+        });
+        await this.writeAuditLog(tx, actorId, 'LEAD_NO_AGENT_MATCH', {
+          entityType: 'Lead',
+          entityId: created.id,
+          before: { status: LeadStatus.NEW },
+          after: { status: LeadStatus.NO_AGENT_MATCH },
+        });
+
+        const fallbackUser = await this.resolveFallbackUser(tx);
+        const template = await tx.notificationTemplate.findFirst({
+          where: {
+            eventType: LEAD_NO_AGENT_MATCH_EVENT,
+            channel: 'EMAIL',
+            isActive: true,
+          },
+          orderBy: { updatedAt: 'desc' },
+        });
+
+        if (!fallbackUser.user) {
+          configurationError = fallbackUser.error;
+        } else if (!template) {
+          configurationError = `Missing active NotificationTemplate for ${LEAD_NO_AGENT_MATCH_EVENT}`;
+        } else {
+          const fallbackEmail = fallbackUser.user.email.trim().toLowerCase();
+          const log = await tx.leadEmailLog.create({
+            data: {
+              leadId: created.id,
+              internalUserId: fallbackUser.user.id,
+              notificationTemplateId: template.id,
+              recipientEmail: fallbackEmail,
+              deliveryStatus: NotificationDeliveryStatus.QUEUED,
+            },
+          });
+          claims.push({
+            logId: log.id,
+            agentId: null,
+            internalUserId: fallbackUser.user.id,
+            recipientEmail: fallbackEmail,
+            subject: renderTemplateString(
+              template.subjectTemplate,
+              templateVariables,
+            ).slice(0, 500),
+            body: renderTemplateString(
+              template.bodyTemplate,
+              templateVariables,
+            ),
+          });
+        }
+      }
+
+      return {
+        leadId: created.id,
+        claims,
+        configurationError,
+        warnings,
+      };
+    });
+
+    // Stage 2 & 3: Send outside transaction, then update LeadEmailLog + Lead.status in TX2
+    const dispatchSummary = await this.executeAndRecordDispatches(
+      stage1.leadId,
+      stage1.claims,
+      actorId,
+    );
+
+    const lead = await this.getLeadById(stage1.leadId);
+    return {
+      ...lead,
+      notificationDispatch: {
+        ...dispatchSummary,
+        configurationError: stage1.configurationError,
+        warnings: stage1.warnings,
+      },
+    };
+  }
+
+  async listLeads(query: ListLeadsQueryDto): Promise<PaginatedResult<unknown>> {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 50;
+    const skip = (page - 1) * limit;
+
+    const where: Prisma.LeadWhereInput = {};
+    if (query.status !== undefined) where.status = query.status;
+    if (query.mode !== undefined) where.mode = query.mode;
+    if (query.countryId !== undefined) where.countryId = query.countryId;
+    if (query.stateId !== undefined) where.stateId = query.stateId;
+    if (query.cityId !== undefined) where.cityId = query.cityId;
+    if (query.assignedToId !== undefined) {
+      where.assignedToId = query.assignedToId;
+    }
+    if (query.search) {
+      where.OR = [
+        { customerName: { contains: query.search, mode: 'insensitive' } },
+        { contactPerson: { contains: query.search, mode: 'insensitive' } },
+        { contactEmail: { contains: query.search, mode: 'insensitive' } },
+        { origin: { contains: query.search, mode: 'insensitive' } },
+        { destination: { contains: query.search, mode: 'insensitive' } },
+      ];
+    }
+
+    const [data, total] = await Promise.all([
+      this.prisma.lead.findMany({
+        where,
+        select: LEAD_SELECT,
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+        skip,
+        take: limit,
+      }),
+      this.prisma.lead.count({ where }),
+    ]);
+
+    return {
+      data,
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages: total === 0 ? 0 : Math.ceil(total / limit),
+      },
+    };
+  }
+
+  async getLeadById(id: string) {
+    const lead = await this.prisma.lead.findUnique({
+      where: { id },
+      select: LEAD_SELECT,
+    });
+    if (!lead) {
+      throw new NotFoundException(`Lead ${id} not found`);
+    }
+    return lead;
+  }
+
+  async updateLead(id: string, dto: UpdateLeadDto, actorId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const preRead = await tx.lead.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          countryId: true,
+          stateId: true,
+          cityId: true,
+          assignedToId: true,
+          status: true,
+          updatedAt: true,
+        },
+      });
+      if (!preRead) {
+        throw new NotFoundException(`Lead ${id} not found`);
+      }
+
+      const nextCountryId = dto.countryId ?? preRead.countryId;
+      const nextStateId =
+        dto.stateId !== undefined ? dto.stateId : preRead.stateId;
+      const nextCityId = dto.cityId !== undefined ? dto.cityId : preRead.cityId;
+      const nextAssignedToId =
+        dto.assignedToId !== undefined
+          ? dto.assignedToId
+          : preRead.assignedToId;
+
+      await this.lockAndValidateGeography(tx, {
+        countryId: nextCountryId,
+        stateId: nextStateId,
+        cityId: nextCityId,
+      });
+      if (nextAssignedToId) {
+        await this.lockAndValidateActiveUser(tx, nextAssignedToId);
+      }
+
+      const locked = await this.lockLeadForUpdate(tx, id);
+      if (
+        locked.country_id !== preRead.countryId ||
+        locked.state_id !== preRead.stateId ||
+        locked.city_id !== preRead.cityId ||
+        locked.assigned_to_id !== preRead.assignedToId ||
+        locked.status !== preRead.status ||
+        locked.updated_at.getTime() !== preRead.updatedAt.getTime()
+      ) {
+        throw new ConflictException(`Lead ${id} changed concurrently`);
+      }
+
+      if (
+        locked.status === LeadStatus.CONVERTED ||
+        locked.status === LeadStatus.ARCHIVED
+      ) {
+        throw new ConflictException(
+          `Cannot update lead ${id} in terminal status ${locked.status}`,
+        );
+      }
+
+      const nextValues = {
+        customerName:
+          dto.customerName !== undefined
+            ? dto.customerName.trim()
+            : locked.customer_name,
+        contactPerson:
+          dto.contactPerson !== undefined
+            ? dto.contactPerson
+            : locked.contact_person,
+        contactEmail:
+          dto.contactEmail !== undefined
+            ? dto.contactEmail
+            : locked.contact_email,
+        contactPhone:
+          dto.contactPhone !== undefined
+            ? dto.contactPhone
+            : locked.contact_phone,
+        origin: dto.origin !== undefined ? dto.origin.trim() : locked.origin,
+        destination:
+          dto.destination !== undefined
+            ? dto.destination.trim()
+            : locked.destination,
+        mode: dto.mode !== undefined ? dto.mode : locked.mode,
+        cargoDescription:
+          dto.cargoDescription !== undefined
+            ? dto.cargoDescription
+            : locked.cargo_description,
+        notes: dto.notes !== undefined ? dto.notes : locked.notes,
+        countryId: nextCountryId,
+        stateId: nextStateId,
+        cityId: nextCityId,
+        assignedToId: nextAssignedToId,
+      };
+
+      const currentValues = {
+        customerName: locked.customer_name,
+        contactPerson: locked.contact_person,
+        contactEmail: locked.contact_email,
+        contactPhone: locked.contact_phone,
+        origin: locked.origin,
+        destination: locked.destination,
+        mode: locked.mode,
+        cargoDescription: locked.cargo_description,
+        notes: locked.notes,
+        countryId: locked.country_id,
+        stateId: locked.state_id,
+        cityId: locked.city_id,
+        assignedToId: locked.assigned_to_id,
+      };
+
+      const beforeDiff: Record<string, unknown> = {};
+      const afterDiff: Record<string, unknown> = {};
+      for (const key of Object.keys(nextValues) as Array<
+        keyof typeof nextValues
+      >) {
+        if (nextValues[key] !== currentValues[key]) {
+          beforeDiff[key] = currentValues[key];
+          afterDiff[key] = nextValues[key];
+        }
+      }
+
+      if (Object.keys(afterDiff).length === 0) {
+        return tx.lead.findUniqueOrThrow({
+          where: { id },
+          select: LEAD_SELECT,
+        });
+      }
+
+      const updated = await tx.lead.update({
+        where: { id },
+        data: nextValues,
+        select: LEAD_SELECT,
+      });
+
+      await this.writeAuditLog(tx, actorId, 'LEAD_UPDATED', {
+        entityType: 'Lead',
+        entityId: updated.id,
+        before: beforeDiff,
+        after: afterDiff,
+      });
+
+      return updated;
+    });
+  }
+
+  async assignLead(id: string, dto: AssignLeadDto, actorId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      if (dto.assignedToId !== null) {
+        await this.lockAndValidateActiveUser(tx, dto.assignedToId);
+      }
+
+      const locked = await this.lockLeadForUpdate(tx, id);
+      if (
+        locked.status === LeadStatus.CONVERTED ||
+        locked.status === LeadStatus.ARCHIVED
+      ) {
+        throw new ConflictException(
+          `Cannot assign lead ${id} in terminal status ${locked.status}`,
+        );
+      }
+
+      if (locked.assigned_to_id === dto.assignedToId) {
+        return tx.lead.findUniqueOrThrow({
+          where: { id },
+          select: LEAD_SELECT,
+        });
+      }
+
+      const updated = await tx.lead.update({
+        where: { id },
+        data: { assignedToId: dto.assignedToId },
+        select: LEAD_SELECT,
+      });
+
+      await this.writeAuditLog(tx, actorId, 'LEAD_ASSIGNED', {
+        entityType: 'Lead',
+        entityId: updated.id,
+        before: { assignedToId: locked.assigned_to_id },
+        after: { assignedToId: updated.assignedToId },
+      });
+
+      return updated;
+    });
+  }
+
+  async archiveLead(id: string, actorId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const locked = await this.lockLeadForUpdate(tx, id);
+      if (locked.status === LeadStatus.ARCHIVED) {
+        throw new ConflictException(`Lead ${id} is already archived`);
+      }
+      if (locked.status === LeadStatus.CONVERTED) {
+        throw new ConflictException(
+          `Cannot archive lead ${id} because it is already converted`,
+        );
+      }
+
+      const archived = await tx.lead.update({
+        where: { id },
+        data: { status: LeadStatus.ARCHIVED },
+        select: LEAD_SELECT,
+      });
+
+      await this.writeAuditLog(tx, actorId, 'LEAD_ARCHIVED', {
+        entityType: 'Lead',
+        entityId: archived.id,
+        before: { status: locked.status },
+        after: { status: LeadStatus.ARCHIVED },
+      });
+
+      return archived;
+    });
+  }
+
+  async getMatchingAgents(leadId: string): Promise<MatchedAgentResult[]> {
+    const lead = await this.prisma.lead.findUnique({
+      where: { id: leadId },
+      select: { id: true, countryId: true, stateId: true, cityId: true },
+    });
+    if (!lead) {
+      throw new NotFoundException(`Lead ${leadId} not found`);
+    }
+
+    return this.findMatchingAgentsInTx(this.prisma, {
+      countryId: lead.countryId,
+      stateId: lead.stateId,
+      cityId: lead.cityId,
+    });
+  }
+
+  async listEmailLogs(leadId: string) {
+    const lead = await this.prisma.lead.findUnique({
+      where: { id: leadId },
+      select: { id: true },
+    });
+    if (!lead) {
+      throw new NotFoundException(`Lead ${leadId} not found`);
+    }
+
+    const logs = await this.prisma.leadEmailLog.findMany({
+      where: { leadId },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      include: {
+        agent: { select: { id: true, code: true, name: true, isActive: true } },
+        internalUser: { select: { id: true, name: true, email: true } },
+        notificationTemplate: { select: { id: true, code: true, eventType: true } },
+      },
+    });
+
+    const staleCutoff = new Date(Date.now() - STALE_QUEUED_THRESHOLD_MS);
+    const staleQueuedLogIds = logs
+      .filter(
+        (l) =>
+          l.deliveryStatus === NotificationDeliveryStatus.QUEUED &&
+          l.createdAt <= staleCutoff,
+      )
+      .map((l) => l.id);
+
+    return {
+      data: logs,
+      staleQueuedLogIds,
+    };
+  }
+
+  async retryEmailLog(leadId: string, logId: string, actorId: string) {
+    // Stage 1: Lock Lead FOR UPDATE, validate FAILED status, insert new QUEUED log
+    const claim = await this.prisma.$transaction(async (tx) => {
+      const lead = await this.lockLeadForUpdate(tx, leadId);
+      if (
+        lead.status === LeadStatus.CONVERTED ||
+        lead.status === LeadStatus.ARCHIVED
+      ) {
+        throw new ConflictException(
+          `Cannot retry email log for lead ${leadId} in terminal status ${lead.status}`,
+        );
+      }
+
+      const prevLog = await tx.leadEmailLog.findFirst({
+        where: { id: logId, leadId },
+      });
+      if (!prevLog) {
+        throw new NotFoundException(
+          `LeadEmailLog ${logId} not found for lead ${leadId}`,
+        );
+      }
+      if (prevLog.deliveryStatus === NotificationDeliveryStatus.QUEUED) {
+        throw new ConflictException(
+          `LeadEmailLog ${logId} is QUEUED and may have an in-flight or ambiguous SMTP dispatch; manual inspection required`,
+        );
+      }
+      if (prevLog.deliveryStatus !== NotificationDeliveryStatus.FAILED) {
+        throw new ConflictException(
+          `Only FAILED LeadEmailLog records can be retried (current status: ${prevLog.deliveryStatus})`,
+        );
+      }
+
+      const existingActiveClaim = await tx.leadEmailLog.findFirst({
+        where: {
+          id: { not: prevLog.id },
+          leadId,
+          agentId: prevLog.agentId,
+          internalUserId: prevLog.internalUserId,
+          recipientEmail: prevLog.recipientEmail,
+          deliveryStatus: {
+            in: [
+              NotificationDeliveryStatus.QUEUED,
+              NotificationDeliveryStatus.ACCEPTED_BY_SMTP,
+            ],
+          },
+        },
+        select: { id: true, deliveryStatus: true },
+      });
+      if (existingActiveClaim) {
+        throw new ConflictException(
+          `A ${existingActiveClaim.deliveryStatus} LeadEmailLog (${existingActiveClaim.id}) already exists for this recipient`,
+        );
+      }
+
+      const eventType = prevLog.agentId
+        ? LEAD_AGENT_NOTIFICATION_EVENT
+        : LEAD_NO_AGENT_MATCH_EVENT;
+      const template = prevLog.notificationTemplateId
+        ? await tx.notificationTemplate.findFirst({
+            where: { id: prevLog.notificationTemplateId, isActive: true },
+          })
+        : await tx.notificationTemplate.findFirst({
+            where: { eventType, channel: 'EMAIL', isActive: true },
+            orderBy: { updatedAt: 'desc' },
+          });
+
+      if (!template) {
+        throw new UnprocessableEntityException(
+          `Active NotificationTemplate for ${eventType} is required to retry`,
+        );
+      }
+
+      const newLog = await tx.leadEmailLog.create({
+        data: {
+          leadId,
+          agentId: prevLog.agentId,
+          internalUserId: prevLog.internalUserId,
+          notificationTemplateId: template.id,
+          recipientEmail: prevLog.recipientEmail,
+          deliveryStatus: NotificationDeliveryStatus.QUEUED,
+        },
+      });
+
+      await this.writeAuditLog(tx, actorId, 'LEAD_EMAIL_RETRY_QUEUED', {
+        entityType: 'LeadEmailLog',
+        entityId: newLog.id,
+        leadId,
+        retriedFromLogId: prevLog.id,
+        recipientEmail: newLog.recipientEmail,
+      });
+
+      const vars = this.buildTemplateVariables({
+        id: lead.id,
+        customerName: lead.customer_name,
+        contactPerson: lead.contact_person,
+        contactEmail: lead.contact_email,
+        contactPhone: lead.contact_phone,
+        origin: lead.origin,
+        destination: lead.destination,
+        mode: lead.mode,
+        cargoDescription: lead.cargo_description,
+        notes: lead.notes,
+      });
+
+      return {
+        logId: newLog.id,
+        agentId: newLog.agentId,
+        internalUserId: newLog.internalUserId,
+        recipientEmail: newLog.recipientEmail,
+        subject: renderTemplateString(template.subjectTemplate, vars).slice(
+          0,
+          500,
+        ),
+        body: renderTemplateString(template.bodyTemplate, vars),
+      } satisfies ClaimedLeadDispatch;
+    });
+
+    await this.executeAndRecordDispatches(leadId, [claim], actorId);
+
+    return this.prisma.leadEmailLog.findUniqueOrThrow({
+      where: { id: claim.logId },
+    });
+  }
+
+  async convertToEnquiry(id: string, dto: ConvertLeadDto, actorId: string) {
+    const enquiryNo = dto.enquiryNo.trim().toUpperCase();
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        if (dto.customerId) {
+          const cust = await tx.$queryRaw<LockedActiveRow[]>`
+            SELECT id, is_active FROM customers WHERE id = ${dto.customerId}::uuid FOR SHARE
+          `;
+          if (cust.length === 0) {
+            throw new NotFoundException(`Customer ${dto.customerId} not found`);
+          }
+          if (!cust[0].is_active) {
+            throw new UnprocessableEntityException(
+              `Customer ${dto.customerId} is inactive`,
+            );
+          }
+        }
+
+        const portIds = Array.from(
+          new Set(
+            [dto.originPortId, dto.destinationPortId].filter(
+              (v): v is string => Boolean(v),
+            ),
+          ),
+        ).sort();
+        for (const portId of portIds) {
+          const port = await tx.$queryRaw<LockedActiveRow[]>`
+            SELECT id, is_active FROM ports WHERE id = ${portId}::uuid FOR SHARE
+          `;
+          if (port.length === 0) {
+            throw new NotFoundException(`Port ${portId} not found`);
+          }
+          if (!port[0].is_active) {
+            throw new UnprocessableEntityException(`Port ${portId} is inactive`);
+          }
+        }
+
+        if (dto.incotermId) {
+          const inco = await tx.$queryRaw<LockedActiveRow[]>`
+            SELECT id, is_active FROM incoterms WHERE id = ${dto.incotermId}::uuid FOR SHARE
+          `;
+          if (inco.length === 0) {
+            throw new NotFoundException(`Incoterm ${dto.incotermId} not found`);
+          }
+          if (!inco[0].is_active) {
+            throw new UnprocessableEntityException(
+              `Incoterm ${dto.incotermId} is inactive`,
+            );
+          }
+        }
+
+        if (dto.assignedToId) {
+          await this.lockAndValidateActiveUser(tx, dto.assignedToId);
+        }
+
+        const lead = await this.lockLeadForUpdate(tx, id);
+        if (lead.status === LeadStatus.CONVERTED) {
+          throw new ConflictException(`Lead ${id} is already converted`);
+        }
+        if (lead.status === LeadStatus.ARCHIVED) {
+          throw new ConflictException(
+            `Cannot convert archived lead ${id}`,
+          );
+        }
+
+        const existingEnquiry = await tx.salesEnquiry.findUnique({
+          where: { leadId: id },
+          select: { id: true },
+        });
+        if (existingEnquiry) {
+          throw new ConflictException(
+            `Lead ${id} already has a linked SalesEnquiry`,
+          );
+        }
+
+        const duplicateNo = await tx.salesEnquiry.findUnique({
+          where: { enquiryNo },
+          select: { id: true },
+        });
+        if (duplicateNo) {
+          throw new ConflictException(
+            `SalesEnquiry with enquiryNo ${enquiryNo} already exists`,
+          );
+        }
+
+        const enquiry = await tx.salesEnquiry.create({
+          data: {
+            enquiryNo,
+            leadId: id,
+            customerId: dto.customerId ?? null,
+            originPortId: dto.originPortId ?? null,
+            destinationPortId: dto.destinationPortId ?? null,
+            mode: lead.mode,
+            incotermId: dto.incotermId ?? null,
+            cargoDescription: lead.cargo_description,
+            assignedToId: dto.assignedToId ?? lead.assigned_to_id,
+            createdById: actorId,
+          },
+        });
+
+        await tx.lead.update({
+          where: { id },
+          data: { status: LeadStatus.CONVERTED },
+        });
+
+        await this.writeAuditLog(tx, actorId, 'LEAD_CONVERTED', {
+          entityType: 'Lead',
+          entityId: id,
+          before: { status: lead.status },
+          after: {
+            status: LeadStatus.CONVERTED,
+            salesEnquiryId: enquiry.id,
+            enquiryNo: enquiry.enquiryNo,
+          },
+        });
+
+        return enquiry;
+      });
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        throw new ConflictException(
+          `Lead ${id} or enquiryNo ${enquiryNo} conflicts with an existing SalesEnquiry`,
+        );
+      }
+      throw error;
+    }
+  }
+
+  private async executeAndRecordDispatches(
+    leadId: string,
+    claims: ClaimedLeadDispatch[],
+    actorId: string,
+  ) {
+    if (claims.length === 0) {
+      return { attempted: 0, acceptedBySmtp: 0, failed: 0, disabled: 0 };
+    }
+
+    // Stage 2: Call EMAIL_PROVIDER outside any DB transaction / row lock
+    const results: Array<{
+      claim: ClaimedLeadDispatch;
+      status: 'ACCEPTED_BY_SMTP' | 'FAILED' | 'DISABLED';
+      errorMessage?: string;
+    }> = [];
+
+    for (const claim of claims) {
+      try {
+        const res = await this.emailProvider.sendEmail({
+          to: claim.recipientEmail,
+          subject: claim.subject,
+          body: claim.body,
+          idempotencyKey: `lead-email-${claim.logId}`,
+        });
+        results.push({
+          claim,
+          status: res.status,
+          errorMessage: res.errorMessage,
+        });
+      } catch (err) {
+        results.push({
+          claim,
+          status: 'FAILED',
+          errorMessage: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    // Stage 3: Short TX2 to record outcomes & update Lead.status if applicable
+    let acceptedBySmtp = 0;
+    let failed = 0;
+    let disabled = 0;
+
+    await this.prisma.$transaction(async (tx) => {
+      const lockedLead = await this.lockLeadForUpdate(tx, leadId);
+      let anyAgentAccepted = false;
+
+      for (const item of results) {
+        if (item.status === 'ACCEPTED_BY_SMTP') {
+          acceptedBySmtp += 1;
+          if (item.claim.agentId) {
+            anyAgentAccepted = true;
+          }
+          await tx.leadEmailLog.update({
+            where: { id: item.claim.logId },
+            data: {
+              deliveryStatus: NotificationDeliveryStatus.ACCEPTED_BY_SMTP,
+              sentAt: new Date(),
+              errorMessage: null,
+            },
+          });
+        } else {
+          if (item.status === 'DISABLED') {
+            disabled += 1;
+          } else {
+            failed += 1;
+          }
+          await tx.leadEmailLog.update({
+            where: { id: item.claim.logId },
+            data: {
+              deliveryStatus: NotificationDeliveryStatus.FAILED,
+              sentAt: null,
+              errorMessage:
+                item.errorMessage ??
+                (item.status === 'DISABLED'
+                  ? 'Email delivery disabled in development provider'
+                  : 'Email dispatch failed'),
+            },
+          });
+        }
+      }
+
+      if (lockedLead.status === LeadStatus.NEW && anyAgentAccepted) {
+        await tx.lead.update({
+          where: { id: leadId },
+          data: { status: LeadStatus.NOTIFIED },
+        });
+        await this.writeAuditLog(tx, actorId, 'LEAD_NOTIFIED', {
+          entityType: 'Lead',
+          entityId: leadId,
+          before: { status: LeadStatus.NEW },
+          after: { status: LeadStatus.NOTIFIED },
+        });
+      }
+    });
+
+    return {
+      attempted: claims.length,
+      acceptedBySmtp,
+      failed,
+      disabled,
+    };
+  }
+
+  private async findMatchingAgentsInTx(
+    db: Prisma.TransactionClient | PrismaService,
+    location: { countryId: string; stateId: string | null; cityId: string | null },
+  ): Promise<MatchedAgentResult[]> {
+    const coverageOr: Prisma.AgentCoverageWhereInput[] = [
+      { countryId: location.countryId, stateId: null, cityId: null },
+    ];
+    if (location.stateId) {
+      coverageOr.push({
+        countryId: location.countryId,
+        stateId: location.stateId,
+        cityId: null,
+      });
+    }
+    if (location.cityId) {
+      coverageOr.push({
+        countryId: location.countryId,
+        stateId: location.stateId,
+        cityId: location.cityId,
+      });
+    }
+
+    const agents = await db.agent.findMany({
+      where: {
+        isActive: true,
+        coverages: {
+          some: {
+            isActive: true,
+            OR: coverageOr,
+          },
+        },
+      },
+      orderBy: [{ name: 'asc' }, { code: 'asc' }, { id: 'asc' }],
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        companyName: true,
+        emails: {
+          where: { isActive: true },
+          orderBy: [{ isPrimary: 'desc' }, { email: 'asc' }, { id: 'asc' }],
+          select: { email: true },
+        },
+        coverages: {
+          where: { isActive: true, OR: coverageOr },
+          select: { id: true, countryId: true, stateId: true, cityId: true },
+        },
+      },
+    });
+
+    return agents.map((agent) => {
+      const seenEmails = new Set<string>();
+      const uniqueEmails: string[] = [];
+      for (const row of agent.emails) {
+        const norm = row.email.trim().toLowerCase();
+        if (norm && !seenEmails.has(norm)) {
+          seenEmails.add(norm);
+          uniqueEmails.push(norm);
+        }
+      }
+      return {
+        agentId: agent.id,
+        code: agent.code,
+        name: agent.name,
+        companyName: agent.companyName,
+        emails: uniqueEmails,
+        matchedCoverages: agent.coverages,
+      };
+    });
+  }
+
+  private async resolveFallbackUser(tx: Prisma.TransactionClient): Promise<{
+    user: { id: string; email: string } | null;
+    error: string | null;
+  }> {
+    const setting = await tx.systemSetting.findUnique({
+      where: { key: LEAD_FALLBACK_USER_SETTING_KEY },
+      select: { valueJson: true },
+    });
+    if (!setting) {
+      return {
+        user: null,
+        error: `Missing SystemSetting ${LEAD_FALLBACK_USER_SETTING_KEY} for internal fallback alert`,
+      };
+    }
+
+    const raw = setting.valueJson;
+    const candidateUserId =
+      typeof raw === 'string'
+        ? raw.trim()
+        : raw &&
+            typeof raw === 'object' &&
+            !Array.isArray(raw) &&
+            typeof (raw as Record<string, unknown>).userId === 'string'
+          ? String((raw as Record<string, unknown>).userId).trim()
+          : null;
+
+    if (!candidateUserId) {
+      return {
+        user: null,
+        error: `Invalid SystemSetting ${LEAD_FALLBACK_USER_SETTING_KEY} value`,
+      };
+    }
+
+    const user = await tx.user.findUnique({
+      where: { id: candidateUserId },
+      select: { id: true, email: true, isActive: true },
+    });
+    if (!user || !user.isActive || !isValidEmailAddress(user.email)) {
+      return {
+        user: null,
+        error: `Configured fallback alert user ${candidateUserId} is missing, inactive, or lacks a valid email`,
+      };
+    }
+
+    return { user: { id: user.id, email: user.email }, error: null };
+  }
+
+  private buildTemplateVariables(lead: {
+    id: string;
+    customerName: string;
+    contactPerson: string | null;
+    contactEmail: string | null;
+    contactPhone: string | null;
+    origin: string;
+    destination: string;
+    mode: TransportMode;
+    cargoDescription: string | null;
+    notes: string | null;
+  }): Record<string, string> {
+    return {
+      leadId: lead.id,
+      customerName: lead.customerName,
+      contactPerson: lead.contactPerson ?? '',
+      contactEmail: lead.contactEmail ?? '',
+      contactPhone: lead.contactPhone ?? '',
+      origin: lead.origin,
+      destination: lead.destination,
+      mode: lead.mode,
+      cargoDescription: lead.cargoDescription ?? '',
+      notes: lead.notes ?? '',
+    };
+  }
+
+  private async lockLeadForUpdate(
+    tx: Prisma.TransactionClient,
+    id: string,
+  ): Promise<LockedLeadRow> {
+    const rows = await tx.$queryRaw<LockedLeadRow[]>`
+      SELECT
+        id,
+        customer_name,
+        contact_person,
+        contact_email,
+        contact_phone,
+        origin,
+        destination,
+        mode,
+        cargo_description,
+        notes,
+        country_id,
+        state_id,
+        city_id,
+        status,
+        assigned_to_id,
+        updated_at
+      FROM leads
+      WHERE id = ${id}::uuid
+      FOR UPDATE
+    `;
+    const locked = rows[0];
+    if (!locked) {
+      throw new NotFoundException(`Lead ${id} not found`);
+    }
+    return locked;
+  }
+
+  private async lockAndValidateGeography(
+    tx: Prisma.TransactionClient,
+    refs: { countryId: string; stateId: string | null; cityId: string | null },
+  ) {
+    // Canonical order: Country -> State -> City (all FOR SHARE)
+    const countryRows = await tx.$queryRaw<LockedActiveRow[]>`
+      SELECT id, is_active FROM countries WHERE id = ${refs.countryId}::uuid FOR SHARE
+    `;
+    const country = countryRows[0];
+    if (!country) {
+      throw new NotFoundException(`Country ${refs.countryId} not found`);
+    }
+    if (!country.is_active) {
+      throw new UnprocessableEntityException(
+        `Country ${refs.countryId} is inactive`,
+      );
+    }
+
+    if (refs.stateId) {
+      const stateRows = await tx.$queryRaw<LockedStateRow[]>`
+        SELECT id, country_id, is_active FROM states WHERE id = ${refs.stateId}::uuid FOR SHARE
+      `;
+      const state = stateRows[0];
+      if (!state) {
+        throw new NotFoundException(`State ${refs.stateId} not found`);
+      }
+      if (!state.is_active) {
+        throw new UnprocessableEntityException(
+          `State ${refs.stateId} is inactive`,
+        );
+      }
+      if (state.country_id !== refs.countryId) {
+        throw new UnprocessableEntityException(
+          `State ${refs.stateId} does not belong to country ${refs.countryId}`,
+        );
+      }
+    }
+
+    if (refs.cityId) {
+      const cityRows = await tx.$queryRaw<LockedCityRow[]>`
+        SELECT c.id, c.state_id, s.country_id, c.is_active
+        FROM cities c
+        JOIN states s ON s.id = c.state_id
+        WHERE c.id = ${refs.cityId}::uuid
+        FOR SHARE OF c
+      `;
+      const city = cityRows[0];
+      if (!city) {
+        throw new NotFoundException(`City ${refs.cityId} not found`);
+      }
+      if (!city.is_active) {
+        throw new UnprocessableEntityException(
+          `City ${refs.cityId} is inactive`,
+        );
+      }
+      if (refs.stateId && city.state_id !== refs.stateId) {
+        throw new UnprocessableEntityException(
+          `City ${refs.cityId} does not belong to state ${refs.stateId}`,
+        );
+      }
+      if (city.country_id !== refs.countryId) {
+        throw new UnprocessableEntityException(
+          `City ${refs.cityId} does not belong to country ${refs.countryId}`,
+        );
+      }
+    }
+  }
+
+  private async lockAndValidateActiveUser(
+    tx: Prisma.TransactionClient,
+    userId: string,
+  ) {
+    const rows = await tx.$queryRaw<LockedActiveRow[]>`
+      SELECT id, is_active FROM users WHERE id = ${userId}::uuid FOR SHARE
+    `;
+    const user = rows[0];
+    if (!user) {
+      throw new NotFoundException(`User ${userId} not found`);
+    }
+    if (!user.is_active) {
+      throw new UnprocessableEntityException(`User ${userId} is inactive`);
+    }
+  }
+
+  private async writeAuditLog(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    action: string,
+    details: Record<string, unknown>,
+  ) {
+    await tx.auditLog.create({
+      data: {
+        userId,
+        module: 'LEADS',
+        action,
+        description: JSON.stringify(details),
+      },
+    });
+  }
+}

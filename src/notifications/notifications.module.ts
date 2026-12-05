@@ -1,0 +1,33 @@
+import { Module } from '@nestjs/common';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { DevEmailProvider } from './dev-email.provider.js';
+import { EMAIL_PROVIDER } from './email-provider.interface.js';
+import {
+  NotificationsController,
+  NotificationTemplatesController,
+} from './notifications.controller.js';
+import { NotificationsService } from './notifications.service.js';
+
+@Module({
+  imports: [ConfigModule],
+  controllers: [NotificationTemplatesController, NotificationsController],
+  providers: [
+    DevEmailProvider,
+    {
+      provide: EMAIL_PROVIDER,
+      inject: [ConfigService, DevEmailProvider],
+      useFactory: (configService: ConfigService, devEmailProvider: DevEmailProvider) => {
+        const nodeEnv = configService.get<string>('NODE_ENV')?.trim().toLowerCase();
+        if (nodeEnv === 'production') {
+          throw new Error(
+            'No production email provider is configured. DevEmailProvider is forbidden in production.',
+          );
+        }
+        return devEmailProvider;
+      },
+    },
+    NotificationsService,
+  ],
+  exports: [NotificationsService, EMAIL_PROVIDER],
+})
+export class NotificationsModule {}
