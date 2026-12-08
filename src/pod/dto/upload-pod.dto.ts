@@ -1,7 +1,11 @@
 import { Transform } from 'class-transformer';
-import { IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsDateString, IsOptional, IsString, MaxLength } from 'class-validator';
 
 export class UploadPodDto {
+  @IsOptional()
+  @IsDateString()
+  deliveryDateTime?: string;
+
   @IsOptional()
   @IsString()
   @MaxLength(2000)

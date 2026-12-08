@@ -8,6 +8,17 @@ async function bootstrap() {
     instrument: ObserveInstrument,
   });
 
+  const corsOrigins = process.env.CORS_ORIGIN
+    ? process.env.CORS_ORIGIN.split(',')
+        .map((origin) => origin.trim())
+        .filter(Boolean)
+    : ['http://localhost:3000'];
+
+  app.enableCors({
+    origin: corsOrigins,
+    credentials: true,
+  });
+
   app.use(helmet());
 
   app.useGlobalPipes(

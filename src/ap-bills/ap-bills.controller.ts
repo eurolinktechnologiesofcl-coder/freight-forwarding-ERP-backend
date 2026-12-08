@@ -9,16 +9,22 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Put,
   Query,
 } from '@nestjs/common';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator.js';
 import type { AuthenticatedUser } from '../auth/strategies/jwt.strategy.js';
 import { ApBillsService } from './ap-bills.service.js';
+import { ApMatchingService } from './ap-matching.service.js';
 import {
   CreateApBillLineDto,
   UpdateApBillLineDto,
 } from './dto/ap-bill-line-input.dto.js';
+import {
+  OverrideApMatchDto,
+  UpdateApToleranceDto,
+} from './dto/ap-matching.dto.js';
 import { CreateApBillDto } from './dto/create-ap-bill.dto.js';
 import { ListApBillsDto } from './dto/list-ap-bills.dto.js';
 import { PostApBillDto } from './dto/post-ap-bill.dto.js';
@@ -26,7 +32,25 @@ import { UpdateApBillDto } from './dto/update-ap-bill.dto.js';
 
 @Controller('ap-bills')
 export class ApBillsController {
-  constructor(private readonly apBillsService: ApBillsService) {}
+  constructor(
+    private readonly apBillsService: ApBillsService,
+    private readonly apMatchingService: ApMatchingService,
+  ) {}
+
+  @Get('matching/tolerance')
+  @RequirePermissions('ap_bills.read')
+  getMatchingTolerance() {
+    return this.apMatchingService.getToleranceConfig();
+  }
+
+  @Put('matching/tolerance')
+  @RequirePermissions('ap_bills.approve')
+  updateMatchingTolerance(
+    @Body() dto: UpdateApToleranceDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.apMatchingService.updateToleranceConfig(dto, user.id);
+  }
 
   @Post()
   @RequirePermissions('ap_bills.create')
@@ -109,5 +133,26 @@ export class ApBillsController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.apBillsService.postBill(id, dto, user.id);
+  }
+
+  @Post(':id/match')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions('ap_bills.update')
+  runThreeWayMatch(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.apMatchingService.runThreeWayMatch(id, user.id);
+  }
+
+  @Post(':id/match-override')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions('ap_bills.approve')
+  overrideMatch(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: OverrideApMatchDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.apMatchingService.overrideMatch(id, dto, user.id);
   }
 }

@@ -63,8 +63,40 @@ interface LockedApprovalStepRow {
 }
 
 const REQUEST_INCLUDE = {
-  steps: { orderBy: { stepOrder: 'asc' as const } },
-  actions: { orderBy: [{ createdAt: 'asc' as const }, { stepOrder: 'asc' as const }] },
+  requestedBy: { select: { id: true, name: true, email: true } },
+  currency: { select: { id: true, code: true, name: true, decimalPlaces: true } },
+  quotationVersion: {
+    select: {
+      id: true,
+      versionNo: true,
+      quotation: { select: { id: true, quotationNo: true } },
+    },
+  },
+  costingVersion: {
+    select: {
+      id: true,
+      versionNo: true,
+      costing: { select: { id: true, enquiry: { select: { id: true, enquiryNo: true } } } },
+    },
+  },
+  job: { select: { id: true, jobNo: true } },
+  journalEntry: { select: { id: true, entryNumber: true } },
+  apBill: { select: { id: true, billNumber: true, vendorInvoiceNumber: true } },
+  apPayment: { select: { id: true, paymentNumber: true } },
+  apPaymentBatch: { select: { id: true, batchNumber: true } },
+  steps: {
+    orderBy: { stepOrder: 'asc' as const },
+    include: {
+      requiredRole: { select: { id: true, name: true } },
+      actedBy: { select: { id: true, name: true, email: true } },
+    },
+  },
+  actions: {
+    orderBy: [{ createdAt: 'asc' as const }, { stepOrder: 'asc' as const }],
+    include: {
+      actor: { select: { id: true, name: true, email: true } },
+    },
+  },
 };
 
 @Injectable()

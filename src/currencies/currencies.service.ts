@@ -233,6 +233,54 @@ export class CurrenciesService {
     }
   }
 
+  async setBaseCurrency(id: string, actorId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const lockedRows = await tx.$queryRaw<LockedCurrencyRow[]>`
+        SELECT id, code, name, symbol, decimal_places, is_base, is_active
+        FROM currencies
+        WHERE id = ${id}::uuid
+        FOR UPDATE
+      `;
+      const locked = lockedRows[0];
+      if (!locked) {
+        throw new NotFoundException(`Currency ${id} not found`);
+      }
+      if (!locked.is_active) {
+        throw new ConflictException(`Currency ${id} is inactive`);
+      }
+      if (locked.is_base) {
+        return tx.currency.findUniqueOrThrow({
+          where: { id },
+          select: CURRENCY_SELECT,
+        });
+      }
+
+      const existingBase = await tx.currency.findFirst({
+        where: { isBase: true, id: { not: id } },
+        select: { id: true, code: true },
+      });
+      if (existingBase) {
+        throw new ConflictException(
+          `Base currency ${existingBase.code} is already configured`,
+        );
+      }
+
+      const updated = await tx.currency.update({
+        where: { id },
+        data: { isBase: true },
+        select: CURRENCY_SELECT,
+      });
+
+      await this.writeAuditLog(tx, actorId, 'CURRENCY_SET_BASE', {
+        entityType: 'Currency',
+        entityId: updated.id,
+        code: updated.code,
+      });
+
+      return updated;
+    });
+  }
+
   async deactivateCurrency(id: string, actorId: string) {
     return this.prisma.$transaction(async (tx) => {
       // Canonical lock order: accounting_configs (FOR SHARE) before currencies (FOR UPDATE)

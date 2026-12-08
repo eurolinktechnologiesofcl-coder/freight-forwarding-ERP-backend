@@ -642,6 +642,30 @@ export class VendorsService {
     });
   }
 
+  async reactivateVendor(id: string, actorId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const locked = await this.lockVendorForUpdate(tx, id);
+      if (locked.is_active) {
+        throw new ConflictException(`Vendor ${id} is already active`);
+      }
+
+      const reactivated = await tx.vendor.update({
+        where: { id },
+        data: { isActive: true },
+        select: VENDOR_DETAIL_SELECT,
+      });
+
+      await this.writeAuditLog(tx, actorId, 'VENDORS', 'VENDOR_REACTIVATED', {
+        entityType: 'Vendor',
+        entityId: reactivated.id,
+        before: { isActive: false },
+        after: { isActive: true },
+      });
+
+      return reactivated;
+    });
+  }
+
   async upsertVendorCurrency(
     vendorId: string,
     dto: UpsertVendorCurrencyDto,

@@ -66,10 +66,27 @@ const ENQUIRY_LIST_SELECT = {
   createdAt: true,
   updatedAt: true,
   customer: {
-    select: { id: true, code: true, name: true, isActive: true },
+    select: {
+      id: true,
+      code: true,
+      name: true,
+      contactPerson: true,
+      email: true,
+      phone: true,
+      isActive: true,
+    },
   },
   lead: {
-    select: { id: true, customerName: true, status: true },
+    select: {
+      id: true,
+      customerName: true,
+      contactPerson: true,
+      contactEmail: true,
+      contactPhone: true,
+      origin: true,
+      destination: true,
+      status: true,
+    },
   },
   originPort: {
     select: { id: true, code: true, name: true, portType: true },

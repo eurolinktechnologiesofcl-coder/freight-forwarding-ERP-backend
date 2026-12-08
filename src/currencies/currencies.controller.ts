@@ -51,6 +51,15 @@ export class CurrenciesController {
     return this.currenciesService.updateCurrency(id, dto, user.id);
   }
 
+  @Patch(':id/set-base')
+  @RequirePermissions('currencies.update')
+  setBaseCurrency(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.currenciesService.setBaseCurrency(id, user.id);
+  }
+
   @Patch(':id/deactivate')
   @RequirePermissions('currencies.deactivate')
   deactivateCurrency(

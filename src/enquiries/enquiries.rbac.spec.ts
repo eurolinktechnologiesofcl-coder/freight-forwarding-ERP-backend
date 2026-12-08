@@ -161,7 +161,7 @@ describe('Enquiries RBAC & Validation Integration', () => {
       .send({})
       .expect(403);
 
-    const salesToken = signTokenForPermissions([
+    const updateWithoutCancelToken = signTokenForPermissions([
       'enquiries.create',
       'enquiries.read',
       'enquiries.update',
@@ -170,18 +170,32 @@ describe('Enquiries RBAC & Validation Integration', () => {
 
     await request(server)
       .post('/enquiries')
-      .set('Authorization', `Bearer ${salesToken}`)
+      .set('Authorization', `Bearer ${updateWithoutCancelToken}`)
       .send({ enquiryNo: 'enq-1', mode: TransportMode.SEA, customerId })
       .expect(201);
     await request(server)
       .get('/enquiries')
-      .set('Authorization', `Bearer ${salesToken}`)
+      .set('Authorization', `Bearer ${updateWithoutCancelToken}`)
+      .expect(200);
+    await request(server)
+      .patch(`/enquiries/${enquiryId}`)
+      .set('Authorization', `Bearer ${updateWithoutCancelToken}`)
+      .send({ cargoDescription: 'Updated' })
       .expect(200);
     await request(server)
       .patch(`/enquiries/${enquiryId}/cancel`)
-      .set('Authorization', `Bearer ${salesToken}`)
+      .set('Authorization', `Bearer ${updateWithoutCancelToken}`)
+      .send({ reason: 'Withdrawn' })
+      .expect(403);
+    expect(serviceMock.cancelEnquiry).not.toHaveBeenCalled();
+
+    const cancelToken = signTokenForPermissions(['enquiries.cancel']);
+    await request(server)
+      .patch(`/enquiries/${enquiryId}/cancel`)
+      .set('Authorization', `Bearer ${cancelToken}`)
       .send({ reason: 'Withdrawn' })
       .expect(200);
+    expect(serviceMock.cancelEnquiry).toHaveBeenCalledTimes(1);
   });
 
   it('validates DTOs: requires customerId on POST, rejects status on PATCH, and bounds pagination', async () => {

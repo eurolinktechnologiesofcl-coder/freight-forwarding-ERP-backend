@@ -63,6 +63,15 @@ export class VendorsController {
     return this.vendorsService.deactivateVendor(id, user.id);
   }
 
+  @Patch(':id/reactivate')
+  @RequirePermissions('vendors.update')
+  reactivateVendor(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.vendorsService.reactivateVendor(id, user.id);
+  }
+
   @Put(':id/currencies')
   @RequirePermissions('vendors.update')
   upsertVendorCurrency(

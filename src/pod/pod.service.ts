@@ -28,6 +28,7 @@ import type { UploadPodDto } from './dto/upload-pod.dto.js';
 interface LockedJobRow {
   id: string;
   job_no: string;
+  operational_status: string;
   closure_status: string;
   is_read_only: boolean;
 }
@@ -56,6 +57,7 @@ export interface PodResponseDto {
   status: string;
   uploadedById: string;
   uploadedAt: Date;
+  deliveryDateTime: Date | null;
   verifiedById: string | null;
   verifiedAt: Date | null;
   rejectionReason: string | null;
@@ -189,6 +191,7 @@ export class PodService {
             documentVersionId: versionId,
             status: 'PENDING_VERIFICATION',
             uploadedById: actorId,
+            deliveryDateTime: dto.deliveryDateTime ? new Date(dto.deliveryDateTime) : null,
             remarks: dto.remarks ?? null,
           },
           include: { documentVersion: true },
@@ -290,6 +293,13 @@ export class PodService {
         },
         include: { documentVersion: true },
       });
+
+      if (job.operational_status !== 'CANCELLED' && job.operational_status !== 'DELIVERED') {
+        await tx.job.update({
+          where: { id: jobId },
+          data: { operationalStatus: 'DELIVERED' },
+        });
+      }
 
       const history = await tx.podVerificationHistory.create({
         data: {
@@ -487,6 +497,7 @@ export class PodService {
       status: pod.status,
       uploadedById: pod.uploadedById,
       uploadedAt: pod.uploadedAt,
+      deliveryDateTime: pod.deliveryDateTime,
       verifiedById: pod.verifiedById,
       verifiedAt: pod.verifiedAt,
       rejectionReason: pod.rejectionReason,
@@ -522,7 +533,7 @@ export class PodService {
 
   private async lockWritableJob(tx: Prisma.TransactionClient, jobId: string): Promise<LockedJobRow> {
     const rows = await tx.$queryRaw<LockedJobRow[]>`
-      SELECT id, job_no, closure_status, is_read_only
+      SELECT id, job_no, operational_status, closure_status, is_read_only
       FROM jobs
       WHERE id = ${jobId}::uuid
       FOR UPDATE
