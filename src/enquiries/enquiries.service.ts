@@ -7,6 +7,7 @@ import {
 import {
   CostingVersionStatus,
   EnquiryStatus,
+  LeadStatus,
   Prisma,
   QuotationStatus,
   RateRequestStatus,
@@ -66,10 +67,33 @@ const ENQUIRY_LIST_SELECT = {
   createdAt: true,
   updatedAt: true,
   customer: {
-    select: { id: true, code: true, name: true, isActive: true },
+    select: {
+      id: true,
+      code: true,
+      name: true,
+      contactPerson: true,
+      email: true,
+      phone: true,
+      isActive: true,
+    },
   },
   lead: {
-    select: { id: true, customerName: true, status: true },
+    select: {
+      id: true,
+      customerName: true,
+      contactPerson: true,
+      contactEmail: true,
+      contactPhone: true,
+      origin: true,
+      destination: true,
+      mode: true,
+      cargoDescription: true,
+      notes: true,
+      status: true,
+      country: { select: { id: true, code: true, name: true } },
+      state: { select: { id: true, name: true } },
+      city: { select: { id: true, name: true } },
+    },
   },
   originPort: {
     select: { id: true, code: true, name: true, portType: true },
@@ -97,7 +121,12 @@ const ENQUIRY_DETAIL_SELECT = {
       origin: true,
       destination: true,
       mode: true,
+      cargoDescription: true,
+      notes: true,
       status: true,
+      country: { select: { id: true, code: true, name: true } },
+      state: { select: { id: true, name: true } },
+      city: { select: { id: true, name: true } },
     },
   },
   createdBy: {
@@ -141,16 +170,74 @@ export class EnquiriesService {
 
   async createEnquiry(dto: CreateEnquiryDto, actorId: string) {
     const enquiryNo = dto.enquiryNo.trim().toUpperCase();
+    const customerId = dto.customerId ?? null;
+    const leadId = dto.leadId ?? null;
+
+    if (!customerId && !leadId) {
+      throw new UnprocessableEntityException(
+        'Either customerId or leadId must be provided',
+      );
+    }
 
     try {
       return await this.prisma.$transaction(async (tx) => {
         await this.lockAndValidateMasterRefs(tx, {
-          customerId: dto.customerId,
+          customerId,
           originPortId: dto.originPortId ?? null,
           destinationPortId: dto.destinationPortId ?? null,
           incotermId: dto.incotermId ?? null,
           assignedToId: dto.assignedToId ?? null,
         });
+
+        let leadRow: {
+          id: string;
+          status: LeadStatus;
+          mode: TransportMode;
+          cargo_description: string | null;
+        } | null = null;
+
+        if (leadId) {
+          const leads = await tx.$queryRaw<
+            Array<{
+              id: string;
+              status: LeadStatus;
+              mode: TransportMode;
+              cargo_description: string | null;
+            }>
+          >`
+            SELECT id, status, mode, cargo_description
+            FROM leads
+            WHERE id = ${leadId}::uuid
+            FOR UPDATE
+          `;
+          leadRow = leads[0] ?? null;
+          if (!leadRow) {
+            throw new NotFoundException(`Lead ${leadId} not found`);
+          }
+          if (leadRow.status === LeadStatus.ARCHIVED) {
+            throw new ConflictException(
+              `Cannot create enquiry from archived lead ${leadId}`,
+            );
+          }
+          const existingForLead = await tx.salesEnquiry.findUnique({
+            where: { leadId },
+            select: { id: true, enquiryNo: true },
+          });
+          if (existingForLead) {
+            throw new ConflictException(
+              `Lead ${leadId} is already linked to SalesEnquiry ${existingForLead.enquiryNo}`,
+            );
+          }
+        }
+
+        const resolvedMode = dto.mode ?? leadRow?.mode;
+        if (!resolvedMode) {
+          throw new UnprocessableEntityException('mode must be provided');
+        }
+        const resolvedCargo =
+          dto.cargoDescription !== undefined
+            ? dto.cargoDescription
+            : (leadRow?.cargo_description ?? null);
 
         const duplicateNo = await tx.salesEnquiry.findUnique({
           where: { enquiryNo },
@@ -165,23 +252,45 @@ export class EnquiriesService {
         const created = await tx.salesEnquiry.create({
           data: {
             enquiryNo,
-            customerId: dto.customerId,
+            leadId,
+            customerId,
             originPortId: dto.originPortId ?? null,
             destinationPortId: dto.destinationPortId ?? null,
-            mode: dto.mode,
+            mode: resolvedMode,
             incotermId: dto.incotermId ?? null,
-            cargoDescription: dto.cargoDescription ?? null,
+            cargoDescription: resolvedCargo,
             assignedToId: dto.assignedToId ?? null,
             createdById: actorId,
           },
           select: ENQUIRY_DETAIL_SELECT,
         });
 
+        if (leadRow && leadRow.status !== LeadStatus.CONVERTED) {
+          await tx.lead.update({
+            where: { id: leadRow.id },
+            data: { status: LeadStatus.CONVERTED },
+          });
+          await tx.auditLog.create({
+            data: {
+              userId: actorId,
+              module: 'LEADS',
+              action: 'LEAD_CONVERTED',
+              description: JSON.stringify({
+                entityType: 'Lead',
+                entityId: leadRow.id,
+                before: { status: leadRow.status },
+                after: { status: LeadStatus.CONVERTED, enquiryId: created.id },
+              }),
+            },
+          });
+        }
+
         await this.writeAuditLog(tx, actorId, 'ENQUIRY_CREATED', {
           entityType: 'SalesEnquiry',
           entityId: created.id,
           after: {
             enquiryNo: created.enquiryNo,
+            leadId: created.leadId,
             customerId: created.customerId,
             mode: created.mode,
             status: created.status,

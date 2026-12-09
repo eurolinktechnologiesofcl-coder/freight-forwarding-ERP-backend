@@ -1,0 +1,44 @@
+import { Type } from 'class-transformer';
+import {
+  IsArray,
+  IsDateString,
+  IsNumber,
+  IsOptional,
+  IsPositive,
+  IsUUID,
+  ValidateIf,
+  ValidateNested,
+} from 'class-validator';
+import { QuotationLineInputDto } from './quotation-line-input.dto.js';
+
+export class UpdateQuotationVersionDto {
+  @IsOptional()
+  @ValidateIf((_, value: unknown) => value !== null)
+  @IsUUID()
+  costingVersionId?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_, value: unknown) => value !== null)
+  @IsUUID()
+  documentTemplateId?: string | null;
+
+  @IsOptional()
+  @IsUUID()
+  currencyId?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 6 })
+  @IsPositive()
+  exchangeRateSnapshot?: number;
+
+  @IsOptional()
+  @IsDateString()
+  validUntil?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => QuotationLineInputDto)
+  lines?: QuotationLineInputDto[];
+}

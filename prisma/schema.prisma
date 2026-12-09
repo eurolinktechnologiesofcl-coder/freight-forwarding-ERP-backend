@@ -18,13 +18,27 @@ datasource db {
 // ============================================================================
 
 model User {
-  id           String   @id @default(uuid()) @db.Uuid
-  name         String   @db.VarChar(150)
-  email        String   @unique @db.VarChar(255)
-  passwordHash String   @map("password_hash") @db.VarChar(255)
-  isActive     Boolean  @default(true) @map("is_active")
-  createdAt    DateTime @default(now()) @map("created_at")
-  updatedAt    DateTime @updatedAt @map("updated_at")
+  id                 String    @id @default(uuid()) @db.Uuid
+  userCode           String?   @unique @map("user_code") @db.VarChar(30)
+  name               String    @db.VarChar(150)
+  email              String    @unique @db.VarChar(255)
+  phone              String?   @db.VarChar(50)
+  passwordHash       String    @map("password_hash") @db.VarChar(255)
+  branchId           String?   @map("branch_id") @db.Uuid
+  departmentId       String?   @map("department_id") @db.Uuid
+  designationId      String?   @map("designation_id") @db.Uuid
+  reportingManagerId String?   @map("reporting_manager_id") @db.Uuid
+  employeeReference  String?   @map("employee_reference") @db.VarChar(80)
+  isActive           Boolean   @default(true) @map("is_active")
+  lastLoginAt        DateTime? @map("last_login_at")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+
+  branch           Branch?      @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  department       Department?  @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  designation      Designation? @relation(fields: [designationId], references: [id], onDelete: SetNull)
+  reportingManager User?        @relation("UserReportingManager", fields: [reportingManagerId], references: [id], onDelete: SetNull)
+  directReports    User[]       @relation("UserReportingManager")
 
   userRoles                    UserRole[]
   auditLogs                    AuditLog[]
@@ -102,6 +116,24 @@ model User {
   createdApBatches             ApPaymentBatch[]         @relation("ApBatchCreatedBy")
   approvedApBatches            ApPaymentBatch[]         @relation("ApBatchApprovedBy")
   executedApBatches            ApPaymentBatch[]         @relation("ApBatchExecutedBy")
+  createdArInvoices            ArInvoice[]              @relation("ArInvoiceCreatedBy")
+  submittedArInvoices          ArInvoice[]              @relation("ArInvoiceSubmittedBy")
+  approvedArInvoices           ArInvoice[]              @relation("ArInvoiceApprovedBy")
+  postedArInvoices             ArInvoice[]              @relation("ArInvoicePostedBy")
+  createdArNotes               ArCreditDebitNote[]      @relation("ArNoteCreatedBy")
+  postedArNotes                ArCreditDebitNote[]      @relation("ArNotePostedBy")
+  createdArReceipts            ArReceipt[]              @relation("ArReceiptCreatedBy")
+  postedArReceipts             ArReceipt[]              @relation("ArReceiptPostedBy")
+  createdFollowUps             CollectionFollowUp[]     @relation("FollowUpCreatedBy")
+  createdJobAccruals           JobAccrual[]             @relation("JobAccrualCreatedBy")
+  postedJobAccruals            JobAccrual[]             @relation("JobAccrualPostedBy")
+  reversedJobAccruals          JobAccrual[]             @relation("JobAccrualReversedBy")
+  createdEmployees             Employee[]               @relation("EmployeeCreatedBy")
+  submittedLeaveRequests       LeaveRequest[]           @relation("LeaveRequestSubmittedBy")
+  reviewedLeaveRequests        LeaveRequest[]           @relation("LeaveRequestReviewedBy")
+  createdPayrollRuns           PayrollRun[]             @relation("PayrollRunCreatedBy")
+  approvedPayrollRuns          PayrollRun[]             @relation("PayrollRunApprovedBy")
+  postedPayrollRuns            PayrollRun[]             @relation("PayrollRunPostedBy")
 
   @@index([isActive])
   @@map("users")
@@ -308,9 +340,11 @@ model Branch {
 
   country  Country?       @relation(fields: [countryId], references: [id], onDelete: Restrict)
   city     City?          @relation(fields: [cityId], references: [id], onDelete: Restrict)
-  bookings Booking[]
-  jobs     Job[]
-  journals JournalEntry[]
+  bookings  Booking[]
+  jobs      Job[]
+  journals  JournalEntry[]
+  users     User[]
+  employees Employee[]
 
   @@index([isActive])
   @@map("branches")
@@ -324,6 +358,9 @@ model Department {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
+  users     User[]
+  employees Employee[]
+
   @@index([isActive])
   @@map("departments")
 }
@@ -335,6 +372,9 @@ model Designation {
   isActive  Boolean  @default(true) @map("is_active")
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
+
+  users     User[]
+  employees Employee[]
 
   @@index([isActive])
   @@map("designations")
@@ -382,6 +422,14 @@ model Currency {
   apPayments             ApPayment[]                @relation("ApPaymentCurrency")
   baseApPayments         ApPayment[]                @relation("ApPaymentBaseCurrency")
   apPaymentBatchItems    ApPaymentBatchItem[]
+  arInvoices             ArInvoice[]                @relation("ArInvoiceCurrency")
+  baseArInvoices         ArInvoice[]                @relation("ArInvoiceBaseCurrency")
+  arNotes                ArCreditDebitNote[]        @relation("ArNoteCurrency")
+  baseArNotes            ArCreditDebitNote[]        @relation("ArNoteBaseCurrency")
+  arReceipts             ArReceipt[]                @relation("ArReceiptCurrency")
+  baseArReceipts         ArReceipt[]                @relation("ArReceiptBaseCurrency")
+  jobAccruals            JobAccrual[]               @relation("JobAccrualCurrency")
+  baseJobAccruals        JobAccrual[]               @relation("JobAccrualBaseCurrency")
 
   @@index([isActive])
   @@map("currencies")
@@ -425,6 +473,7 @@ model TaxType {
   chargeCodes       ChargeCode[]
   quotationLines    QuotationLine[]
   journalEntryLines JournalEntryLine[]
+  arInvoiceLines    ArInvoiceLine[]
   apBillLines       ApBillLine[]
 
   @@index([isActive])
@@ -536,6 +585,7 @@ model ChargeCode {
   jobAdditionalCosts JobAdditionalCost[]
   journalEntryLines  JournalEntryLine[]
   apBillLines        ApBillLine[]
+  arInvoiceLines     ArInvoiceLine[]
 
   @@index([category, isActive])
   @@map("charge_codes")
@@ -602,6 +652,12 @@ model ChartOfAccount {
   apBillTaxLines          ApBillLine[]         @relation("ApBillLineTaxAccount")
   apPaymentsBankGl        ApPayment[]          @relation("ApPaymentBankGlAccount")
   apBatchItemsBankGl      ApPaymentBatchItem[] @relation("ApBatchItemBankGlAccount")
+  arInvoiceRevenueLines   ArInvoiceLine[]      @relation("ArInvoiceLineRevenueAccount")
+  arInvoiceTaxLines       ArInvoiceLine[]      @relation("ArInvoiceLineTaxAccount")
+  arNotesGl               ArCreditDebitNote[]  @relation("ArNoteGlAccount")
+  arReceiptsBankGl        ArReceipt[]          @relation("ArReceiptBankGlAccount")
+  jobAccrualExpenses      JobAccrual[]         @relation("JobAccrualExpenseAccount")
+  jobAccrualLiabilities   JobAccrual[]         @relation("JobAccrualLiabilityAccount")
 
   @@index([accountType, isActive])
   @@index([parentId])
@@ -741,6 +797,10 @@ model Customer {
   creditReleases    CreditHoldRelease[]
   notifications     CustomerNotification[]
   journalEntryLines JournalEntryLine[]
+  arInvoices        ArInvoice[]
+  arNotes           ArCreditDebitNote[]
+  arReceipts        ArReceipt[]
+  followUps         CollectionFollowUp[]
 
   @@index([name])
   @@index([isActive])
@@ -802,6 +862,7 @@ model Vendor {
   rateCards             VendorRateCard[]
   currencies            VendorCurrency[]
   rateRequestRecipients VendorRateRequestRecipient[]
+  rateRequestEmailLogs  VendorRateRequestEmailLog[]
   costingLines          CostingLine[]
   jobTransports         JobTransport[]
   jobAdditionalCosts    JobAdditionalCost[]
@@ -882,6 +943,7 @@ model Agent {
   coverages             AgentCoverage[]
   leadEmailLogs         LeadEmailLog[]
   rateRequestRecipients VendorRateRequestRecipient[]
+  rateRequestEmailLogs  VendorRateRequestEmailLog[]
 
   @@index([isActive])
   @@index([name])
@@ -953,6 +1015,7 @@ model NotificationTemplate {
   updatedAt       DateTime            @updatedAt @map("updated_at")
 
   leadEmailLogs         LeadEmailLog[]
+  rateRequestEmailLogs  VendorRateRequestEmailLog[]
   milestoneTypes        MilestoneType[]
   customerNotifications CustomerNotification[]
 
@@ -1054,8 +1117,20 @@ enum ApprovalActionType {
 }
 
 enum BookingStatus {
+  PENDING_CONFIRMATION
   CONFIRMED
   CANCELLED
+}
+
+enum JobBudgetStatus {
+  PENDING
+  FINALIZED
+}
+
+enum JobCreditCheckStatus {
+  PENDING
+  CLEARED
+  ON_HOLD
 }
 
 enum JobOperationalStatus {
@@ -1240,6 +1315,7 @@ model VendorRateRequest {
   createdBy       User?                        @relation("RateRequestCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   items           VendorRateRequestItem[]
   recipients      VendorRateRequestRecipient[]
+  emailLogs       VendorRateRequestEmailLog[]
 
   @@index([enquiryId, status])
   @@map("vendor_rate_requests")
@@ -1275,13 +1351,40 @@ model VendorRateRequestRecipient {
 
   rateRequest VendorRateRequest    @relation(fields: [rateRequestId], references: [id], onDelete: Restrict)
   vendor      Vendor?              @relation(fields: [vendorId], references: [id], onDelete: Restrict)
-  agent       Agent?               @relation(fields: [agentId], references: [id], onDelete: Restrict)
+  agent       Agent?                      @relation(fields: [agentId], references: [id], onDelete: Restrict)
   responses   VendorRateResponse[]
+  emailLogs   VendorRateRequestEmailLog[]
 
   @@index([rateRequestId])
   @@index([vendorId])
   @@index([agentId])
   @@map("vendor_rate_request_recipients")
+}
+
+model VendorRateRequestEmailLog {
+  id                     String                     @id @default(uuid()) @db.Uuid
+  rateRequestId          String                     @map("rate_request_id") @db.Uuid
+  recipientId            String                     @map("recipient_id") @db.Uuid
+  vendorId               String?                    @map("vendor_id") @db.Uuid
+  agentId                String?                    @map("agent_id") @db.Uuid
+  notificationTemplateId String?                    @map("notification_template_id") @db.Uuid
+  recipientEmail         String                     @map("recipient_email") @db.VarChar(255)
+  deliveryStatus         NotificationDeliveryStatus @default(QUEUED) @map("delivery_status")
+  errorMessage           String?                    @map("error_message") @db.Text
+  sentAt                 DateTime?                  @map("sent_at")
+  createdAt              DateTime                   @default(now()) @map("created_at")
+
+  rateRequest          VendorRateRequest          @relation(fields: [rateRequestId], references: [id], onDelete: Restrict)
+  recipient            VendorRateRequestRecipient @relation(fields: [recipientId], references: [id], onDelete: Restrict)
+  vendor               Vendor?                    @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  agent                Agent?                     @relation(fields: [agentId], references: [id], onDelete: Restrict)
+  notificationTemplate NotificationTemplate?      @relation(fields: [notificationTemplateId], references: [id], onDelete: Restrict)
+
+  @@index([rateRequestId, deliveryStatus])
+  @@index([recipientId, deliveryStatus])
+  @@index([vendorId])
+  @@index([agentId])
+  @@map("vendor_rate_request_email_logs")
 }
 
 model VendorRateResponse {
@@ -1641,8 +1744,8 @@ model Booking {
   originPortId       String?       @map("origin_port_id") @db.Uuid
   destinationPortId  String?       @map("destination_port_id") @db.Uuid
   incotermId         String?       @map("incoterm_id") @db.Uuid
-  status             BookingStatus @default(CONFIRMED)
-  confirmedAt        DateTime      @default(now()) @map("confirmed_at")
+  status             BookingStatus @default(PENDING_CONFIRMATION)
+  confirmedAt        DateTime?     @map("confirmed_at")
   createdById        String?       @map("created_by_id") @db.Uuid
   createdAt          DateTime      @default(now()) @map("created_at")
   updatedAt          DateTime      @updatedAt @map("updated_at")
@@ -1672,8 +1775,10 @@ model Job {
   destinationPortId    String?               @map("destination_port_id") @db.Uuid
   currencyId           String                @map("currency_id") @db.Uuid
   exchangeRateSnapshot Decimal               @map("exchange_rate_snapshot") @db.Decimal(18, 6)
-  budgetRevenueTotal   Decimal               @map("budget_revenue_total") @db.Decimal(18, 4)
-  budgetCostTotal      Decimal               @map("budget_cost_total") @db.Decimal(18, 4)
+  budgetRevenueTotal   Decimal?              @map("budget_revenue_total") @db.Decimal(18, 4)
+  budgetCostTotal      Decimal?              @map("budget_cost_total") @db.Decimal(18, 4)
+  budgetStatus         JobBudgetStatus       @default(PENDING) @map("budget_status")
+  creditCheckStatus    JobCreditCheckStatus  @default(PENDING) @map("credit_check_status")
   operationalStatus    JobOperationalStatus  @default(CREATED) @map("operational_status")
   apBillingStatus      JobApBillingStatus    @default(PENDING) @map("ap_billing_status")
   apSettlementStatus   JobApSettlementStatus @default(UNPAID) @map("ap_settlement_status")
@@ -1715,6 +1820,9 @@ model Job {
   journalEntryLines     JournalEntryLine[]
   apBills               ApBill[]
   apBillLines           ApBillLine[]
+  arInvoices            ArInvoice[]
+  arInvoiceLines        ArInvoiceLine[]
+  jobAccruals           JobAccrual[]
 
   @@index([customerId, closureStatus])
   @@index([operationalStatus, assignedToId])
@@ -2208,6 +2316,7 @@ model ProofOfDelivery {
   status            PodStatus @default(PENDING_VERIFICATION)
   uploadedById      String    @map("uploaded_by_id") @db.Uuid
   uploadedAt        DateTime  @default(now()) @map("uploaded_at")
+  deliveryDateTime  DateTime? @map("delivery_date_time")
   verifiedById      String?   @map("verified_by_id") @db.Uuid
   verifiedAt        DateTime? @map("verified_at")
   rejectionReason   String?   @map("rejection_reason") @db.Text
@@ -2331,6 +2440,7 @@ enum JournalSourceType {
   ACCRUAL_REVERSAL
   FX_REVALUATION
   PERIOD_CLOSE
+  PAYROLL
 }
 
 model JournalEntry {
@@ -2383,6 +2493,11 @@ model JournalEntry {
   apBillReversal      ApBill?            @relation("ApBillReversalJournal")
   apPaymentSource     ApPayment?         @relation("ApPaymentJournal")
   apPaymentReversal   ApPayment?         @relation("ApPaymentReversalJournal")
+  arInvoiceSource     ArInvoice?         @relation("ArInvoiceJournal")
+  arNoteSource        ArCreditDebitNote? @relation("ArNoteJournal")
+  arReceiptSource     ArReceipt?         @relation("ArReceiptJournal")
+  jobAccrualSource    JobAccrual?        @relation("JobAccrualJournal")
+  jobAccrualReversal  JobAccrual?        @relation("JobAccrualReversalJournal")
 
   @@index([accountingPeriodId, status])
   @@index([fiscalYearId, status])
@@ -2724,4 +2839,571 @@ model ApPaymentBatchItem {
   @@index([batchId, itemStatus])
   @@index([generatedPaymentId])
   @@map("ap_payment_batch_items")
+}
+
+// ============================================================================
+// Stage 10: Accounts Receivable & Collections (ARC-01 – ARC-05)
+// ============================================================================
+
+enum ArInvoiceStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  POSTED
+  SENT
+  REJECTED
+  CANCELLED
+}
+
+enum ArNoteType {
+  CREDIT_NOTE
+  DEBIT_NOTE
+}
+
+enum ArReceiptStatus {
+  DRAFT
+  POSTED
+  REVERSED
+}
+
+enum ArAllocationStatus {
+  ACTIVE
+  REVERSED
+}
+
+enum DunningFollowUpStatus {
+  OPEN
+  PROMISED_TO_PAY
+  ESCALATED
+  RESOLVED
+}
+
+model ArInvoice {
+  id               String          @id @default(uuid()) @db.Uuid
+  invoiceNumber    String?         @unique @map("invoice_number") @db.VarChar(40)
+  jobId            String?         @map("job_id") @db.Uuid
+  customerId       String          @map("customer_id") @db.Uuid
+  currencyId       String          @map("currency_id") @db.Uuid
+  baseCurrencyId   String          @map("base_currency_id") @db.Uuid
+  exchangeRate     Decimal         @map("exchange_rate") @db.Decimal(18, 6)
+  invoiceDate      DateTime        @map("invoice_date") @db.Date
+  dueDate          DateTime?       @map("due_date") @db.Date
+  postingDate      DateTime?       @map("posting_date") @db.Date
+  paymentTermsDays Int?            @map("payment_terms_days")
+  subtotalAmount   Decimal         @map("subtotal_amount") @db.Decimal(20, 6)
+  taxAmount        Decimal         @default(0) @map("tax_amount") @db.Decimal(20, 6)
+  totalAmount      Decimal         @map("total_amount") @db.Decimal(20, 6)
+  subtotalBase     Decimal         @map("subtotal_base") @db.Decimal(20, 6)
+  taxBase          Decimal         @default(0) @map("tax_base") @db.Decimal(20, 6)
+  totalBase        Decimal         @map("total_base") @db.Decimal(20, 6)
+  status           ArInvoiceStatus @default(DRAFT)
+  journalEntryId   String?         @unique @map("journal_entry_id") @db.Uuid
+  submittedById    String?         @map("submitted_by_id") @db.Uuid
+  submittedAt      DateTime?       @map("submitted_at")
+  approvedById     String?         @map("approved_by_id") @db.Uuid
+  approvedAt       DateTime?       @map("approved_at")
+  postedById       String?         @map("posted_by_id") @db.Uuid
+  postedAt         DateTime?       @map("posted_at")
+  sentAt           DateTime?       @map("sent_at")
+  rejectionReason  String?         @map("rejection_reason") @db.Text
+  notes            String?         @db.Text
+  createdById      String          @map("created_by_id") @db.Uuid
+  createdAt        DateTime        @default(now()) @map("created_at")
+  updatedAt        DateTime        @updatedAt @map("updated_at")
+
+  job          Job?                    @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  customer     Customer                @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  currency     Currency                @relation("ArInvoiceCurrency", fields: [currencyId], references: [id], onDelete: Restrict)
+  baseCurrency Currency                @relation("ArInvoiceBaseCurrency", fields: [baseCurrencyId], references: [id], onDelete: Restrict)
+  journalEntry JournalEntry?           @relation("ArInvoiceJournal", fields: [journalEntryId], references: [id], onDelete: Restrict)
+  createdBy    User                    @relation("ArInvoiceCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  submittedBy  User?                   @relation("ArInvoiceSubmittedBy", fields: [submittedById], references: [id], onDelete: Restrict)
+  approvedBy   User?                   @relation("ArInvoiceApprovedBy", fields: [approvedById], references: [id], onDelete: Restrict)
+  postedBy     User?                   @relation("ArInvoicePostedBy", fields: [postedById], references: [id], onDelete: Restrict)
+  lines        ArInvoiceLine[]
+  allocations  ArReceiptAllocation[]
+  notesList    ArCreditDebitNote[]
+  followUps    CollectionFollowUp[]
+
+  @@index([customerId, status])
+  @@index([jobId])
+  @@index([dueDate])
+  @@map("ar_invoices")
+}
+
+model ArInvoiceLine {
+  id               String   @id @default(uuid()) @db.Uuid
+  invoiceId        String   @map("invoice_id") @db.Uuid
+  lineNumber       Int      @map("line_number")
+  chargeCodeId     String?  @map("charge_code_id") @db.Uuid
+  revenueAccountId String   @map("revenue_account_id") @db.Uuid
+  jobId            String?  @map("job_id") @db.Uuid
+  description      String   @db.VarChar(500)
+  quantity         Decimal  @db.Decimal(18, 4)
+  unitPrice        Decimal  @map("unit_price") @db.Decimal(20, 6)
+  taxTypeId        String?  @map("tax_type_id") @db.Uuid
+  taxAccountId     String?  @map("tax_account_id") @db.Uuid
+  lineSubtotal     Decimal  @map("line_subtotal") @db.Decimal(20, 6)
+  taxAmount        Decimal  @default(0) @map("tax_amount") @db.Decimal(20, 6)
+  lineTotal        Decimal  @map("line_total") @db.Decimal(20, 6)
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  invoice        ArInvoice       @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  chargeCode     ChargeCode?     @relation(fields: [chargeCodeId], references: [id], onDelete: Restrict)
+  revenueAccount ChartOfAccount  @relation("ArInvoiceLineRevenueAccount", fields: [revenueAccountId], references: [id], onDelete: Restrict)
+  job            Job?            @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  taxType        TaxType?        @relation(fields: [taxTypeId], references: [id], onDelete: Restrict)
+  taxAccount     ChartOfAccount? @relation("ArInvoiceLineTaxAccount", fields: [taxAccountId], references: [id], onDelete: Restrict)
+
+  @@unique([invoiceId, lineNumber])
+  @@index([jobId])
+  @@map("ar_invoice_lines")
+}
+
+model ArCreditDebitNote {
+  id             String     @id @default(uuid()) @db.Uuid
+  noteNumber     String     @unique @map("note_number") @db.VarChar(40)
+  noteType       ArNoteType @map("note_type")
+  invoiceId      String     @map("invoice_id") @db.Uuid
+  customerId     String     @map("customer_id") @db.Uuid
+  currencyId     String     @map("currency_id") @db.Uuid
+  baseCurrencyId String     @map("base_currency_id") @db.Uuid
+  exchangeRate   Decimal    @map("exchange_rate") @db.Decimal(18, 6)
+  noteDate       DateTime   @map("note_date") @db.Date
+  amount         Decimal    @db.Decimal(20, 6)
+  amountBase     Decimal    @map("amount_base") @db.Decimal(20, 6)
+  glAccountId    String     @map("gl_account_id") @db.Uuid
+  reason         String     @db.Text
+  status         String     @default("DRAFT") @db.VarChar(20)
+  journalEntryId String?    @unique @map("journal_entry_id") @db.Uuid
+  createdById    String     @map("created_by_id") @db.Uuid
+  postedById     String?    @map("posted_by_id") @db.Uuid
+  postedAt       DateTime?  @map("posted_at")
+  createdAt      DateTime   @default(now()) @map("created_at")
+  updatedAt      DateTime   @updatedAt @map("updated_at")
+
+  invoice      ArInvoice      @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  customer     Customer       @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  currency     Currency       @relation("ArNoteCurrency", fields: [currencyId], references: [id], onDelete: Restrict)
+  baseCurrency Currency       @relation("ArNoteBaseCurrency", fields: [baseCurrencyId], references: [id], onDelete: Restrict)
+  glAccount    ChartOfAccount @relation("ArNoteGlAccount", fields: [glAccountId], references: [id], onDelete: Restrict)
+  journalEntry JournalEntry?  @relation("ArNoteJournal", fields: [journalEntryId], references: [id], onDelete: Restrict)
+  createdBy    User           @relation("ArNoteCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  postedBy     User?          @relation("ArNotePostedBy", fields: [postedById], references: [id], onDelete: Restrict)
+
+  @@index([invoiceId])
+  @@index([customerId, noteType])
+  @@map("ar_credit_debit_notes")
+}
+
+model ArReceipt {
+  id              String          @id @default(uuid()) @db.Uuid
+  receiptNumber   String?         @unique @map("receipt_number") @db.VarChar(40)
+  customerId      String          @map("customer_id") @db.Uuid
+  currencyId      String          @map("currency_id") @db.Uuid
+  baseCurrencyId  String          @map("base_currency_id") @db.Uuid
+  exchangeRate    Decimal         @map("exchange_rate") @db.Decimal(18, 6)
+  receiptDate     DateTime        @map("receipt_date") @db.Date
+  amount          Decimal         @db.Decimal(20, 6)
+  amountBase      Decimal         @map("amount_base") @db.Decimal(20, 6)
+  paymentMethod   ApPaymentMethod @map("payment_method")
+  referenceNo     String?         @map("reference_no") @db.VarChar(100)
+  bankGlAccountId String          @map("bank_gl_account_id") @db.Uuid
+  status          ArReceiptStatus @default(DRAFT)
+  journalEntryId  String?         @unique @map("journal_entry_id") @db.Uuid
+  notes           String?         @db.Text
+  createdById     String          @map("created_by_id") @db.Uuid
+  postedById      String?         @map("posted_by_id") @db.Uuid
+  postedAt        DateTime?       @map("posted_at")
+  createdAt       DateTime        @default(now()) @map("created_at")
+  updatedAt       DateTime        @updatedAt @map("updated_at")
+
+  customer      Customer              @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  currency      Currency              @relation("ArReceiptCurrency", fields: [currencyId], references: [id], onDelete: Restrict)
+  baseCurrency  Currency              @relation("ArReceiptBaseCurrency", fields: [baseCurrencyId], references: [id], onDelete: Restrict)
+  bankGlAccount ChartOfAccount        @relation("ArReceiptBankGlAccount", fields: [bankGlAccountId], references: [id], onDelete: Restrict)
+  journalEntry  JournalEntry?         @relation("ArReceiptJournal", fields: [journalEntryId], references: [id], onDelete: Restrict)
+  createdBy     User                  @relation("ArReceiptCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  postedBy      User?                 @relation("ArReceiptPostedBy", fields: [postedById], references: [id], onDelete: Restrict)
+  allocations   ArReceiptAllocation[]
+
+  @@index([customerId, status])
+  @@map("ar_receipts")
+}
+
+model ArReceiptAllocation {
+  id              String             @id @default(uuid()) @db.Uuid
+  receiptId       String             @map("receipt_id") @db.Uuid
+  invoiceId       String             @map("invoice_id") @db.Uuid
+  allocatedAmount Decimal            @map("allocated_amount") @db.Decimal(20, 6)
+  allocatedBase   Decimal?           @map("allocated_base") @db.Decimal(20, 6)
+  status          ArAllocationStatus @default(ACTIVE)
+  createdAt       DateTime           @default(now()) @map("created_at")
+  updatedAt       DateTime           @updatedAt @map("updated_at")
+
+  receipt ArReceipt @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  invoice ArInvoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+
+  @@index([receiptId, status])
+  @@index([invoiceId, status])
+  @@map("ar_receipt_allocations")
+}
+
+model CollectionFollowUp {
+  id               String                @id @default(uuid()) @db.Uuid
+  customerId       String                @map("customer_id") @db.Uuid
+  invoiceId        String?               @map("invoice_id") @db.Uuid
+  followUpDate     DateTime              @map("follow_up_date") @db.Date
+  nextFollowUpDate DateTime?             @map("next_follow_up_date") @db.Date
+  dunningLevel     Int                   @default(1) @map("dunning_level")
+  channel          String                @db.VarChar(30)
+  status           DunningFollowUpStatus @default(OPEN)
+  promisedAmount   Decimal?              @map("promised_amount") @db.Decimal(20, 6)
+  promisedDate     DateTime?             @map("promised_date") @db.Date
+  notes            String                @db.Text
+  createdById      String                @map("created_by_id") @db.Uuid
+  createdAt        DateTime              @default(now()) @map("created_at")
+  updatedAt        DateTime              @updatedAt @map("updated_at")
+
+  customer  Customer   @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  invoice   ArInvoice? @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  createdBy User       @relation("FollowUpCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([customerId, status])
+  @@index([invoiceId])
+  @@map("collection_follow_ups")
+}
+
+// ============================================================================
+// Stage 11: Job Costing & Closure (CLS-01 – CLS-05)
+// ============================================================================
+
+enum JobAccrualStatus {
+  DRAFT
+  POSTED
+  REVERSED
+}
+
+model JobAccrual {
+  id                     String           @id @default(uuid()) @db.Uuid
+  accrualNumber          String           @unique @map("accrual_number") @db.VarChar(40)
+  jobId                  String           @map("job_id") @db.Uuid
+  currencyId             String           @map("currency_id") @db.Uuid
+  baseCurrencyId         String           @map("base_currency_id") @db.Uuid
+  exchangeRate           Decimal          @map("exchange_rate") @db.Decimal(18, 6)
+  accrualDate            DateTime         @map("accrual_date") @db.Date
+  amount                 Decimal          @db.Decimal(20, 6)
+  amountBase             Decimal          @map("amount_base") @db.Decimal(20, 6)
+  expenseAccountId       String           @map("expense_account_id") @db.Uuid
+  accrualAccountId       String           @map("accrual_account_id") @db.Uuid
+  reason                 String           @db.Text
+  status                 JobAccrualStatus @default(DRAFT)
+  journalEntryId         String?          @unique @map("journal_entry_id") @db.Uuid
+  reversalJournalEntryId String?          @unique @map("reversal_journal_entry_id") @db.Uuid
+  createdById            String           @map("created_by_id") @db.Uuid
+  postedById             String?          @map("posted_by_id") @db.Uuid
+  postedAt               DateTime?        @map("posted_at")
+  reversedById           String?          @map("reversed_by_id") @db.Uuid
+  reversedAt             DateTime?        @map("reversed_at")
+  reversalReason         String?          @map("reversal_reason") @db.Text
+  createdAt              DateTime         @default(now()) @map("created_at")
+  updatedAt              DateTime         @updatedAt @map("updated_at")
+
+  job                  Job            @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  currency             Currency       @relation("JobAccrualCurrency", fields: [currencyId], references: [id], onDelete: Restrict)
+  baseCurrency         Currency       @relation("JobAccrualBaseCurrency", fields: [baseCurrencyId], references: [id], onDelete: Restrict)
+  expenseAccount       ChartOfAccount @relation("JobAccrualExpenseAccount", fields: [expenseAccountId], references: [id], onDelete: Restrict)
+  accrualAccount       ChartOfAccount @relation("JobAccrualLiabilityAccount", fields: [accrualAccountId], references: [id], onDelete: Restrict)
+  journalEntry         JournalEntry?  @relation("JobAccrualJournal", fields: [journalEntryId], references: [id], onDelete: Restrict)
+  reversalJournalEntry JournalEntry?  @relation("JobAccrualReversalJournal", fields: [reversalJournalEntryId], references: [id], onDelete: Restrict)
+  createdBy            User           @relation("JobAccrualCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  postedBy             User?          @relation("JobAccrualPostedBy", fields: [postedById], references: [id], onDelete: Restrict)
+  reversedBy           User?          @relation("JobAccrualReversedBy", fields: [reversedById], references: [id], onDelete: Restrict)
+
+  @@index([jobId, status])
+  @@map("job_accruals")
+}
+
+// ============================================================================
+// Phase 3: Human Resources & Payroll (HRP-01)
+// ============================================================================
+
+model Employee {
+  id                 String    @id @default(uuid()) @db.Uuid
+  employeeCode       String    @unique @map("employee_code") @db.VarChar(40)
+  firstName          String    @map("first_name") @db.VarChar(80)
+  middleName         String?   @map("middle_name") @db.VarChar(80)
+  lastName           String    @map("last_name") @db.VarChar(80)
+  fullName           String    @map("full_name") @db.VarChar(250)
+  dateOfBirth        DateTime? @map("date_of_birth") @db.Date
+  gender             String?   @db.VarChar(30)
+  personalEmail      String?   @map("personal_email") @db.VarChar(255)
+  workEmail          String?   @unique @map("work_email") @db.VarChar(255)
+  phoneNumber        String?   @map("phone_number") @db.VarChar(50)
+  address            String?   @db.Text
+  branchId           String?   @map("branch_id") @db.Uuid
+  departmentId       String?   @map("department_id") @db.Uuid
+  designationId      String?   @map("designation_id") @db.Uuid
+  joiningDate        DateTime? @map("joining_date") @db.Date
+  employmentType     String    @default("FULL_TIME") @map("employment_type") @db.VarChar(40)
+  reportingManagerId String?   @map("reporting_manager_id") @db.Uuid
+  isActive           Boolean   @default(true) @map("is_active")
+  bankName           String?   @map("bank_name") @db.VarChar(150)
+  accountHolderName  String?   @map("account_holder_name") @db.VarChar(150)
+  accountNumber      String?   @map("account_number") @db.VarChar(80)
+  iban               String?   @db.VarChar(60)
+  swiftBic           String?   @map("swift_bic") @db.VarChar(30)
+  bankBranch         String?   @map("bank_branch") @db.VarChar(120)
+  createdById        String?   @map("created_by_id") @db.Uuid
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+
+  branch           Branch?            @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  department       Department?        @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  designation      Designation?       @relation(fields: [designationId], references: [id], onDelete: SetNull)
+  reportingManager Employee?          @relation("EmployeeReportingManager", fields: [reportingManagerId], references: [id], onDelete: SetNull)
+  directReports    Employee[]         @relation("EmployeeReportingManager")
+  createdBy        User?              @relation("EmployeeCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  documents        EmployeeDocument[]
+  attendance       AttendanceRecord[]
+  leaveRequests    LeaveRequest[]
+  salaryStructures SalaryStructure[]
+  payrollItems     PayrollItem[]
+  salaryAdvances   SalaryAdvance[]
+  employeeLoans    EmployeeLoan[]
+
+  @@index([isActive])
+  @@index([branchId, departmentId])
+  @@map("employees")
+}
+
+model EmployeeDocument {
+  id                 String    @id @default(uuid()) @db.Uuid
+  employeeId         String    @map("employee_id") @db.Uuid
+  documentType       String    @map("document_type") @db.VarChar(80)
+  documentNumber     String?   @map("document_number") @db.VarChar(100)
+  issueDate          DateTime? @map("issue_date") @db.Date
+  expiryDate         DateTime? @map("expiry_date") @db.Date
+  attachmentFileName String?   @map("attachment_file_name") @db.VarChar(255)
+  notes              String?   @db.Text
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@index([employeeId])
+  @@map("employee_documents")
+}
+
+// ============================================================================
+// Phase 3: Attendance & Leave (HRP-03)
+// ============================================================================
+
+enum AttendanceStatus {
+  PRESENT
+  ABSENT
+  HALF_DAY
+  ON_LEAVE
+}
+
+enum LeaveRequestStatus {
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+}
+
+model AttendanceRecord {
+  id           String           @id @default(uuid()) @db.Uuid
+  employeeId   String           @map("employee_id") @db.Uuid
+  workDate     DateTime         @map("work_date") @db.Date
+  status       AttendanceStatus @default(PRESENT)
+  checkInTime  String?          @map("check_in_time") @db.VarChar(10)
+  checkOutTime String?          @map("check_out_time") @db.VarChar(10)
+  workingHours Decimal?         @map("working_hours") @db.Decimal(5, 2)
+  remarks      String?          @db.Text
+  createdAt    DateTime         @default(now()) @map("created_at")
+  updatedAt    DateTime         @updatedAt @map("updated_at")
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([employeeId, workDate])
+  @@index([workDate])
+  @@map("attendance_records")
+}
+
+model LeaveType {
+  id              String   @id @default(uuid()) @db.Uuid
+  code            String   @unique @db.VarChar(30)
+  name            String   @unique @db.VarChar(100)
+  annualQuotaDays Int      @default(0) @map("annual_quota_days")
+  isPaid          Boolean  @default(true) @map("is_paid")
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  leaveRequests LeaveRequest[]
+
+  @@map("leave_types")
+}
+
+model LeaveRequest {
+  id            String             @id @default(uuid()) @db.Uuid
+  requestNumber String             @unique @map("request_number") @db.VarChar(40)
+  employeeId    String             @map("employee_id") @db.Uuid
+  leaveTypeId   String             @map("leave_type_id") @db.Uuid
+  fromDate      DateTime           @map("from_date") @db.Date
+  toDate        DateTime           @map("to_date") @db.Date
+  totalDays     Decimal            @map("total_days") @db.Decimal(5, 2)
+  reason        String             @db.Text
+  status        LeaveRequestStatus @default(PENDING_APPROVAL)
+  reviewComment String?            @map("review_comment") @db.Text
+  submittedById String?            @map("submitted_by_id") @db.Uuid
+  reviewedById  String?            @map("reviewed_by_id") @db.Uuid
+  reviewedAt    DateTime?          @map("reviewed_at")
+  createdAt     DateTime           @default(now()) @map("created_at")
+  updatedAt     DateTime           @updatedAt @map("updated_at")
+
+  employee    Employee  @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  leaveType   LeaveType @relation(fields: [leaveTypeId], references: [id], onDelete: Restrict)
+  submittedBy User?     @relation("LeaveRequestSubmittedBy", fields: [submittedById], references: [id], onDelete: SetNull)
+  reviewedBy  User?     @relation("LeaveRequestReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([employeeId, status])
+  @@map("leave_requests")
+}
+
+// ============================================================================
+// Phase 3: Payroll (HRP-04 to HRP-08)
+// ============================================================================
+
+enum PayrollRunStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+  POSTED
+}
+
+enum SalaryAdvanceStatus {
+  OPEN
+  DEDUCTED
+  CANCELLED
+}
+
+enum EmployeeLoanStatus {
+  ACTIVE
+  COMPLETED
+  CANCELLED
+}
+
+model SalaryStructure {
+  id                  String   @id @default(uuid()) @db.Uuid
+  employeeId          String   @map("employee_id") @db.Uuid
+  effectiveFrom       DateTime @map("effective_from") @db.Date
+  currencyCode        String   @default("USD") @map("currency_code") @db.VarChar(10)
+  basicSalary         Decimal  @map("basic_salary") @db.Decimal(18, 2)
+  housingAllowance    Decimal  @default(0) @map("housing_allowance") @db.Decimal(18, 2)
+  transportAllowance  Decimal  @default(0) @map("transport_allowance") @db.Decimal(18, 2)
+  otherAllowances     Decimal  @default(0) @map("other_allowances") @db.Decimal(18, 2)
+  taxDeduction        Decimal  @default(0) @map("tax_deduction") @db.Decimal(18, 2)
+  otherDeductions     Decimal  @default(0) @map("other_deductions") @db.Decimal(18, 2)
+  totalEarnings       Decimal  @map("total_earnings") @db.Decimal(18, 2)
+  totalDeductions     Decimal  @map("total_deductions") @db.Decimal(18, 2)
+  netSalary           Decimal  @map("net_salary") @db.Decimal(18, 2)
+  isActive            Boolean  @default(true) @map("is_active")
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@index([employeeId, isActive])
+  @@map("salary_structures")
+}
+
+model SalaryAdvance {
+  id           String              @id @default(uuid()) @db.Uuid
+  advanceNo    String              @unique @map("advance_no") @db.VarChar(40)
+  employeeId   String              @map("employee_id") @db.Uuid
+  advanceDate  DateTime            @map("advance_date") @db.Date
+  amount       Decimal             @db.Decimal(18, 2)
+  deductMonth  Int                 @map("deduct_month")
+  deductYear   Int                 @map("deduct_year")
+  reason       String              @db.Text
+  status       SalaryAdvanceStatus @default(OPEN)
+  createdAt    DateTime            @default(now()) @map("created_at")
+  updatedAt    DateTime            @updatedAt @map("updated_at")
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+
+  @@index([employeeId, status])
+  @@map("salary_advances")
+}
+
+model EmployeeLoan {
+  id                   String             @id @default(uuid()) @db.Uuid
+  loanNo               String             @unique @map("loan_no") @db.VarChar(40)
+  employeeId           String             @map("employee_id") @db.Uuid
+  loanDate             DateTime           @map("loan_date") @db.Date
+  principalAmount      Decimal            @map("principal_amount") @db.Decimal(18, 2)
+  monthlyInstallment   Decimal            @map("monthly_installment") @db.Decimal(18, 2)
+  remainingBalance     Decimal            @map("remaining_balance") @db.Decimal(18, 2)
+  reason               String             @db.Text
+  status               EmployeeLoanStatus @default(ACTIVE)
+  createdAt            DateTime           @default(now()) @map("created_at")
+  updatedAt            DateTime           @updatedAt @map("updated_at")
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+
+  @@index([employeeId, status])
+  @@map("employee_loans")
+}
+
+model PayrollRun {
+  id               String           @id @default(uuid()) @db.Uuid
+  runNumber        String           @unique @map("run_number") @db.VarChar(40)
+  month            Int
+  year             Int
+  status           PayrollRunStatus @default(DRAFT)
+  totalGross       Decimal          @default(0) @map("total_gross") @db.Decimal(18, 2)
+  totalDeductions  Decimal          @default(0) @map("total_deductions") @db.Decimal(18, 2)
+  totalNet         Decimal          @default(0) @map("total_net") @db.Decimal(18, 2)
+  journalEntryId   String?          @unique @map("journal_entry_id") @db.Uuid
+  reviewComment    String?          @map("review_comment") @db.Text
+  createdById      String?          @map("created_by_id") @db.Uuid
+  approvedById     String?          @map("approved_by_id") @db.Uuid
+  approvedAt       DateTime?        @map("approved_at")
+  postedById       String?          @map("posted_by_id") @db.Uuid
+  postedAt         DateTime?        @map("posted_at")
+  createdAt        DateTime         @default(now()) @map("created_at")
+  updatedAt        DateTime         @updatedAt @map("updated_at")
+
+  createdBy  User?         @relation("PayrollRunCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  approvedBy User?         @relation("PayrollRunApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  postedBy   User?         @relation("PayrollRunPostedBy", fields: [postedById], references: [id], onDelete: SetNull)
+  items      PayrollItem[]
+
+  @@unique([month, year])
+  @@map("payroll_runs")
+}
+
+model PayrollItem {
+  id                  String   @id @default(uuid()) @db.Uuid
+  payrollRunId        String   @map("payroll_run_id") @db.Uuid
+  employeeId          String   @map("employee_id") @db.Uuid
+  basicSalary         Decimal  @map("basic_salary") @db.Decimal(18, 2)
+  allowancesTotal     Decimal  @default(0) @map("allowances_total") @db.Decimal(18, 2)
+  grossSalary         Decimal  @map("gross_salary") @db.Decimal(18, 2)
+  standardDeductions  Decimal  @default(0) @map("standard_deductions") @db.Decimal(18, 2)
+  advanceDeduction    Decimal  @default(0) @map("advance_deduction") @db.Decimal(18, 2)
+  loanDeduction       Decimal  @default(0) @map("loan_deduction") @db.Decimal(18, 2)
+  totalDeductions     Decimal  @map("total_deductions") @db.Decimal(18, 2)
+  netSalary           Decimal  @map("net_salary") @db.Decimal(18, 2)
+  createdAt           DateTime @default(now()) @map("created_at")
+
+  payrollRun PayrollRun @relation(fields: [payrollRunId], references: [id], onDelete: Cascade)
+  employee   Employee   @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+
+  @@unique([payrollRunId, employeeId])
+  @@map("payroll_items")
 }

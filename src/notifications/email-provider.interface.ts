@@ -1,11 +1,18 @@
 export const EMAIL_PROVIDER = Symbol('EMAIL_PROVIDER');
 
+export interface EmailAttachment {
+  filename: string;
+  contentType: string;
+  content: Buffer;
+}
+
 export interface SendEmailInput {
   to: string;
   recipientName?: string | null;
   subject: string;
   body: string;
   idempotencyKey: string;
+  attachments?: EmailAttachment[];
 }
 
 export interface EmailSendResult {

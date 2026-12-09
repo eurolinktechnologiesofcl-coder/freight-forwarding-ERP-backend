@@ -32,6 +32,7 @@ describe('PodService', () => {
   };
   let txMock: {
     $queryRaw: ReturnType<typeof vi.fn>;
+    job: { update: ReturnType<typeof vi.fn> };
     proofOfDelivery: {
       findFirst: ReturnType<typeof vi.fn>;
       create: ReturnType<typeof vi.fn>;
@@ -84,6 +85,9 @@ describe('PodService', () => {
 
     txMock = {
       $queryRaw: vi.fn(),
+      job: {
+        update: vi.fn().mockResolvedValue({}),
+      },
       proofOfDelivery: {
         findFirst: vi.fn().mockResolvedValue(null),
         create: vi.fn(),
@@ -225,7 +229,15 @@ describe('PodService', () => {
 
   it('prevents self-verification and self-rejection, and enforces non-empty rejection reason', async () => {
     txMock.$queryRaw
-      .mockResolvedValueOnce([{ id: jobId, job_no: 'JOB-1', closure_status: 'OPEN', is_read_only: false }])
+      .mockResolvedValueOnce([
+        {
+          id: jobId,
+          job_no: 'JOB-1',
+          operational_status: 'IN_TRANSIT',
+          closure_status: 'OPEN',
+          is_read_only: false,
+        },
+      ])
       .mockResolvedValueOnce([
         {
           id: podId,
@@ -240,7 +252,15 @@ describe('PodService', () => {
     await expect(service.verifyPod(jobId, podId, uploaderId)).rejects.toThrow(ForbiddenException);
 
     txMock.$queryRaw
-      .mockResolvedValueOnce([{ id: jobId, job_no: 'JOB-1', closure_status: 'OPEN', is_read_only: false }])
+      .mockResolvedValueOnce([
+        {
+          id: jobId,
+          job_no: 'JOB-1',
+          operational_status: 'IN_TRANSIT',
+          closure_status: 'OPEN',
+          is_read_only: false,
+        },
+      ])
       .mockResolvedValueOnce([
         {
           id: podId,
@@ -264,7 +284,15 @@ describe('PodService', () => {
   it('verifies POD, enqueues POD_VERIFIED after commit, and blocks closed jobs and cross-job access', async () => {
     const now = new Date();
     txMock.$queryRaw
-      .mockResolvedValueOnce([{ id: jobId, job_no: 'JOB-1', closure_status: 'OPEN', is_read_only: false }])
+      .mockResolvedValueOnce([
+        {
+          id: jobId,
+          job_no: 'JOB-1',
+          operational_status: 'IN_TRANSIT',
+          closure_status: 'OPEN',
+          is_read_only: false,
+        },
+      ])
       .mockResolvedValueOnce([
         {
           id: podId,
@@ -286,6 +314,7 @@ describe('PodService', () => {
       status: 'VERIFIED',
       uploadedById: uploaderId,
       uploadedAt: now,
+      deliveryDateTime: null,
       verifiedById: verifierId,
       verifiedAt: now,
       rejectionReason: null,
@@ -298,6 +327,10 @@ describe('PodService', () => {
 
     const verified = await service.verifyPod(jobId, podId, verifierId);
     expect(verified.status).toBe('VERIFIED');
+    expect(txMock.job.update).toHaveBeenCalledWith({
+      where: { id: jobId },
+      data: { operationalStatus: 'DELIVERED' },
+    });
     expect(notificationsService.tryEnqueueForJobEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         jobId,
@@ -318,7 +351,15 @@ describe('PodService', () => {
 
     // Archived document guard on rejectPod
     txMock.$queryRaw
-      .mockResolvedValueOnce([{ id: jobId, job_no: 'JOB-1', closure_status: 'OPEN', is_read_only: false }])
+      .mockResolvedValueOnce([
+        {
+          id: jobId,
+          job_no: 'JOB-1',
+          operational_status: 'IN_TRANSIT',
+          closure_status: 'OPEN',
+          is_read_only: false,
+        },
+      ])
       .mockResolvedValueOnce([
         {
           id: podId,

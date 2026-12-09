@@ -5,7 +5,9 @@ import { ApprovalWorkflowPolicyService } from './approval-workflow-policy.servic
 import { ApprovalsController } from './approvals.controller.js';
 import { ApprovalsService } from './approvals.service.js';
 import { ApBillApprovalTargetHandler } from './handlers/ap-bill-approval.target-handler.js';
+import { CostingVersionApprovalTargetHandler } from './handlers/costing-version-approval.target-handler.js';
 import { JournalApprovalTargetHandler } from './handlers/journal-approval.target-handler.js';
+import { QuotationVersionApprovalTargetHandler } from './handlers/quotation-version-approval.target-handler.js';
 
 @Module({
   controllers: [ApprovalsController],
@@ -16,6 +18,8 @@ import { JournalApprovalTargetHandler } from './handlers/journal-approval.target
     ApprovalTargetHandlerRegistry,
     JournalApprovalTargetHandler,
     ApBillApprovalTargetHandler,
+    CostingVersionApprovalTargetHandler,
+    QuotationVersionApprovalTargetHandler,
   ],
   exports: [
     ApprovalsService,
@@ -29,10 +33,14 @@ export class ApprovalsModule implements OnModuleInit {
     private readonly registry: ApprovalTargetHandlerRegistry,
     private readonly journalHandler: JournalApprovalTargetHandler,
     private readonly apBillHandler: ApBillApprovalTargetHandler,
+    private readonly costingVersionHandler: CostingVersionApprovalTargetHandler,
+    private readonly quotationVersionHandler: QuotationVersionApprovalTargetHandler,
   ) {}
 
   onModuleInit(): void {
     this.registry.register(this.journalHandler);
     this.registry.register(this.apBillHandler);
+    this.registry.register(this.costingVersionHandler);
+    this.registry.register(this.quotationVersionHandler);
   }
 }

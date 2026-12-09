@@ -698,4 +698,78 @@ describe.skipIf(!testDbUrl)('Enquiries PostgreSQL Integration', () => {
       ),
     ).rejects.toThrow(ConflictException);
   });
+
+  it('creates and updates an Enquiry from a Lead without requiring Customer Master registration', async () => {
+    const leadRes = await leadsService.createLead(
+      {
+        customerName: `NoCust Lead ${runSuffix}`,
+        contactPerson: 'Sam Prospect',
+        contactEmail: `nocust-${runSuffix.toLowerCase()}@example.com`,
+        contactPhone: '+91-9000000001',
+        origin: 'Mumbai',
+        destination: 'Kuwait',
+        mode: TransportMode.AIR,
+        cargoDescription: 'Medical Equipment',
+        countryId,
+      },
+      actorId,
+    );
+    createdLeadIds.push(leadRes.id);
+
+    // Reject creating enquiry when neither customerId nor leadId is provided
+    await expect(
+      service.createEnquiry(
+        {
+          enquiryNo: `ENQ-ORPHAN-${runSuffix}`,
+          mode: TransportMode.SEA,
+        },
+        actorId,
+      ),
+    ).rejects.toThrow(UnprocessableEntityException);
+
+    // Create Enquiry from Lead without customerId; inherits mode & cargoDescription
+    const enq = await service.createEnquiry(
+      {
+        enquiryNo: `ENQ-LEADONLY-${runSuffix}`,
+        leadId: leadRes.id,
+      },
+      actorId,
+    );
+    createdEnquiryIds.push(enq.id);
+
+    expect(enq.customerId).toBeNull();
+    expect(enq.leadId).toBe(leadRes.id);
+    expect(enq.mode).toBe(TransportMode.AIR);
+    expect(enq.cargoDescription).toBe('Medical Equipment');
+    expect(enq.lead?.customerName).toBe(`NoCust Lead ${runSuffix}`);
+    expect(enq.lead?.contactEmail).toBe(
+      `nocust-${runSuffix.toLowerCase()}@example.com`,
+    );
+
+    const updatedLead = await prisma.lead.findUniqueOrThrow({
+      where: { id: leadRes.id },
+    });
+    expect(updatedLead.status).toBe(LeadStatus.CONVERTED);
+
+    // Duplicate enquiry for same Lead is rejected
+    await expect(
+      service.createEnquiry(
+        {
+          enquiryNo: `ENQ-LEADDUP-${runSuffix}`,
+          leadId: leadRes.id,
+        },
+        actorId,
+      ),
+    ).rejects.toThrow(ConflictException);
+
+    // Edit Enquiry without customerId -> preserves saved details & lead link
+    const edited = await service.updateEnquiry(
+      enq.id,
+      { cargoDescription: 'Updated Medical Equipment' },
+      actorId,
+    );
+    expect(edited.customerId).toBeNull();
+    expect(edited.leadId).toBe(leadRes.id);
+    expect(edited.cargoDescription).toBe('Updated Medical Equipment');
+  });
 });

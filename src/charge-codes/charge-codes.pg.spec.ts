@@ -148,7 +148,7 @@ describe.skipIf(!testDbUrl)('ChargeCodes PostgreSQL Integration', () => {
     } else {
       const baseCurr = await prisma.currency.create({
         data: {
-          code: `B${runSuffix.slice(0, 2)}`,
+          code: `CB-${runSuffix}`,
           name: `Base ${runSuffix}`,
           symbol: '$',
           decimalPlaces: 2,
@@ -193,7 +193,7 @@ describe.skipIf(!testDbUrl)('ChargeCodes PostgreSQL Integration', () => {
 
     const fxCurr = await prisma.currency.create({
       data: {
-        code: `F${runSuffix.slice(0, 2)}`,
+        code: `CF-${runSuffix}`,
         name: `FX ${runSuffix}`,
         symbol: 'E',
         decimalPlaces: 2,

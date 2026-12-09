@@ -83,12 +83,14 @@ describe.skipIf(!testDbUrl)('FiscalYearsService PostgreSQL Integration', () => {
 
     const fulfilled = race.filter((r) => r.status === 'fulfilled');
     const rejected = race.filter((r) => r.status === 'rejected');
+    for (const item of fulfilled) {
+      const createdId = (item as PromiseFulfilledResult<{ id: string }>).value.id;
+      createdFyIds.push(createdId);
+    }
+
     expect(fulfilled).toHaveLength(1);
     expect(rejected).toHaveLength(1);
     expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(ConflictException);
-
-    const createdId = (fulfilled[0] as PromiseFulfilledResult<{ id: string }>).value.id;
-    createdFyIds.push(createdId);
 
     // Direct raw insert overlapping the same range is blocked by excl_fiscal_years_no_overlap
     await expect(

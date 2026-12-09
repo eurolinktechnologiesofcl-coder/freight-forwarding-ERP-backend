@@ -202,65 +202,16 @@ export class LeadsService {
         cityId,
       });
 
-      const templateVariables = this.buildTemplateVariables(created);
-      const claims: ClaimedLeadDispatch[] = [];
-      const warnings: string[] = [];
-      let configurationError: string | null = null;
+      const { claims, warnings, configurationError } =
+        matchedAgents.length > 0
+          ? await this.claimMatchedAgentDispatchesInTx(
+              tx,
+              created,
+              matchedAgents,
+            )
+          : { claims: [], warnings: [], configurationError: null };
 
-      if (matchedAgents.length > 0) {
-        const template = await tx.notificationTemplate.findFirst({
-          where: {
-            eventType: LEAD_AGENT_NOTIFICATION_EVENT,
-            channel: 'EMAIL',
-            isActive: true,
-          },
-          orderBy: { updatedAt: 'desc' },
-        });
-
-        if (!template) {
-          configurationError = `Missing active NotificationTemplate for ${LEAD_AGENT_NOTIFICATION_EVENT}`;
-        } else {
-          for (const agent of matchedAgents) {
-            if (agent.emails.length === 0) {
-              warnings.push(
-                `Matched agent ${agent.code} (${agent.agentId}) has no active email address`,
-              );
-              continue;
-            }
-            for (const email of agent.emails) {
-              if (!isValidEmailAddress(email)) {
-                warnings.push(
-                  `Matched agent ${agent.code} has invalid email address`,
-                );
-                continue;
-              }
-              const log = await tx.leadEmailLog.create({
-                data: {
-                  leadId: created.id,
-                  agentId: agent.agentId,
-                  notificationTemplateId: template.id,
-                  recipientEmail: email,
-                  deliveryStatus: NotificationDeliveryStatus.QUEUED,
-                },
-              });
-              claims.push({
-                logId: log.id,
-                agentId: agent.agentId,
-                internalUserId: null,
-                recipientEmail: email,
-                subject: renderTemplateString(
-                  template.subjectTemplate,
-                  templateVariables,
-                ).slice(0, 500),
-                body: renderTemplateString(
-                  template.bodyTemplate,
-                  templateVariables,
-                ),
-              });
-            }
-          }
-        }
-      } else {
+      if (matchedAgents.length === 0) {
         await tx.lead.update({
           where: { id: created.id },
           data: { status: LeadStatus.NO_AGENT_MATCH },
@@ -272,6 +223,7 @@ export class LeadsService {
           after: { status: LeadStatus.NO_AGENT_MATCH },
         });
 
+        const templateVariables = this.buildTemplateVariables(created);
         const fallbackUser = await this.resolveFallbackUser(tx);
         const template = await tx.notificationTemplate.findFirst({
           where: {
@@ -283,9 +235,19 @@ export class LeadsService {
         });
 
         if (!fallbackUser.user) {
-          configurationError = fallbackUser.error;
+          return {
+            leadId: created.id,
+            claims,
+            configurationError: fallbackUser.error,
+            warnings,
+          };
         } else if (!template) {
-          configurationError = `Missing active NotificationTemplate for ${LEAD_NO_AGENT_MATCH_EVENT}`;
+          return {
+            leadId: created.id,
+            claims,
+            configurationError: `Missing active NotificationTemplate for ${LEAD_NO_AGENT_MATCH_EVENT}`,
+            warnings,
+          };
         } else {
           const fallbackEmail = fallbackUser.user.email.trim().toLowerCase();
           const log = await tx.leadEmailLog.create({
@@ -398,7 +360,7 @@ export class LeadsService {
   }
 
   async updateLead(id: string, dto: UpdateLeadDto, actorId: string) {
-    return this.prisma.$transaction(async (tx) => {
+    const stage1 = await this.prisma.$transaction(async (tx) => {
       const preRead = await tx.lead.findUnique({
         where: { id },
         select: {
@@ -516,10 +478,16 @@ export class LeadsService {
       }
 
       if (Object.keys(afterDiff).length === 0) {
-        return tx.lead.findUniqueOrThrow({
+        const unchanged = await tx.lead.findUniqueOrThrow({
           where: { id },
           select: LEAD_SELECT,
         });
+        return {
+          lead: unchanged,
+          claims: [] as ClaimedLeadDispatch[],
+          warnings: [] as string[],
+          configurationError: null as string | null,
+        };
       }
 
       const updated = await tx.lead.update({
@@ -535,8 +503,78 @@ export class LeadsService {
         after: afterDiff,
       });
 
-      return updated;
+      const shouldNotifyMatchedAgents =
+        afterDiff.countryId !== undefined ||
+        afterDiff.stateId !== undefined ||
+        afterDiff.cityId !== undefined ||
+        locked.status === LeadStatus.NEW ||
+        locked.status === LeadStatus.NO_AGENT_MATCH;
+
+      if (!shouldNotifyMatchedAgents) {
+        return {
+          lead: updated,
+          claims: [] as ClaimedLeadDispatch[],
+          warnings: [] as string[],
+          configurationError: null as string | null,
+        };
+      }
+
+      const matchedAgents = await this.findMatchingAgentsInTx(tx, {
+        countryId: updated.countryId,
+        stateId: updated.stateId,
+        cityId: updated.cityId,
+      });
+
+      if (matchedAgents.length === 0) {
+        return {
+          lead: updated,
+          claims: [] as ClaimedLeadDispatch[],
+          warnings: [] as string[],
+          configurationError: null as string | null,
+        };
+      }
+
+      const existingLogs = await tx.leadEmailLog.findMany({
+        where: { leadId: updated.id, agentId: { not: null } },
+        select: { agentId: true, recipientEmail: true },
+      });
+      const alreadyNotified = new Set(
+        existingLogs.map(
+          (l) => `${l.agentId}:${l.recipientEmail.trim().toLowerCase()}`,
+        ),
+      );
+
+      const dispatchPlan = await this.claimMatchedAgentDispatchesInTx(
+        tx,
+        updated,
+        matchedAgents,
+        alreadyNotified,
+      );
+
+      return {
+        lead: updated,
+        ...dispatchPlan,
+      };
     });
+
+    if (stage1.claims.length === 0) {
+      return stage1.lead;
+    }
+
+    const dispatchSummary = await this.executeAndRecordDispatches(
+      stage1.lead.id,
+      stage1.claims,
+      actorId,
+    );
+    const refreshed = await this.getLeadById(stage1.lead.id);
+    return {
+      ...refreshed,
+      notificationDispatch: {
+        ...dispatchSummary,
+        configurationError: stage1.configurationError,
+        warnings: stage1.warnings,
+      },
+    };
   }
 
   async assignLead(id: string, dto: AssignLeadDto, actorId: string) {
@@ -914,6 +952,89 @@ export class LeadsService {
     }
   }
 
+  private async claimMatchedAgentDispatchesInTx(
+    tx: Prisma.TransactionClient,
+    lead: {
+      id: string;
+      customerName: string;
+      contactPerson: string | null;
+      contactEmail: string | null;
+      contactPhone: string | null;
+      origin: string;
+      destination: string;
+      mode: TransportMode;
+      cargoDescription: string | null;
+      notes: string | null;
+    },
+    matchedAgents: MatchedAgentResult[],
+    excludePairs?: Set<string>,
+  ) {
+    const templateVariables = this.buildTemplateVariables(lead);
+    const claims: ClaimedLeadDispatch[] = [];
+    const warnings: string[] = [];
+    let configurationError: string | null = null;
+
+    const template = await tx.notificationTemplate.findFirst({
+      where: {
+        eventType: LEAD_AGENT_NOTIFICATION_EVENT,
+        channel: 'EMAIL',
+        isActive: true,
+      },
+      orderBy: { updatedAt: 'desc' },
+    });
+
+    if (!template) {
+      configurationError = `Missing active NotificationTemplate for ${LEAD_AGENT_NOTIFICATION_EVENT}`;
+      return { claims, warnings, configurationError };
+    }
+
+    for (const agent of matchedAgents) {
+      if (agent.emails.length === 0) {
+        warnings.push(
+          `Matched agent ${agent.code} (${agent.agentId}) has no active email address`,
+        );
+        continue;
+      }
+      for (const email of agent.emails) {
+        if (!isValidEmailAddress(email)) {
+          warnings.push(
+            `Matched agent ${agent.code} has invalid email address`,
+          );
+          continue;
+        }
+        const pairKey = `${agent.agentId}:${email.trim().toLowerCase()}`;
+        if (excludePairs?.has(pairKey)) {
+          continue;
+        }
+        const log = await tx.leadEmailLog.create({
+          data: {
+            leadId: lead.id,
+            agentId: agent.agentId,
+            notificationTemplateId: template.id,
+            recipientEmail: email,
+            deliveryStatus: NotificationDeliveryStatus.QUEUED,
+          },
+        });
+        claims.push({
+          logId: log.id,
+          agentId: agent.agentId,
+          internalUserId: null,
+          recipientEmail: email,
+          subject: renderTemplateString(
+            template.subjectTemplate,
+            templateVariables,
+          ).slice(0, 500),
+          body: renderTemplateString(
+            template.bodyTemplate,
+            templateVariables,
+          ),
+        });
+      }
+    }
+
+    return { claims, warnings, configurationError };
+  }
+
   private async executeAndRecordDispatches(
     leadId: string,
     claims: ClaimedLeadDispatch[],
@@ -996,7 +1117,11 @@ export class LeadsService {
         }
       }
 
-      if (lockedLead.status === LeadStatus.NEW && anyAgentAccepted) {
+      if (
+        (lockedLead.status === LeadStatus.NEW ||
+          lockedLead.status === LeadStatus.NO_AGENT_MATCH) &&
+        anyAgentAccepted
+      ) {
         await tx.lead.update({
           where: { id: leadId },
           data: { status: LeadStatus.NOTIFIED },
@@ -1004,7 +1129,7 @@ export class LeadsService {
         await this.writeAuditLog(tx, actorId, 'LEAD_NOTIFIED', {
           entityType: 'Lead',
           entityId: leadId,
-          before: { status: LeadStatus.NEW },
+          before: { status: lockedLead.status },
           after: { status: LeadStatus.NOTIFIED },
         });
       }

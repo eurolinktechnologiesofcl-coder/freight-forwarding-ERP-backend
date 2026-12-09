@@ -598,6 +598,45 @@ export class CustomersService {
     });
   }
 
+  async reactivateCustomer(id: string, actorId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const lockedRows = await tx.$queryRaw<Array<{ id: string; is_active: boolean }>>`
+        SELECT id, is_active
+        FROM customers
+        WHERE id = ${id}::uuid
+        FOR UPDATE
+      `;
+      const locked = lockedRows[0];
+      if (!locked) {
+        throw new NotFoundException(`Customer ${id} not found`);
+      }
+      if (locked.is_active) {
+        throw new ConflictException(`Customer ${id} is already active`);
+      }
+
+      const reactivated = await tx.customer.update({
+        where: { id },
+        data: { isActive: true },
+        select: CUSTOMER_SELECT,
+      });
+
+      await this.writeAuditLog(
+        tx,
+        actorId,
+        'CUSTOMERS',
+        'CUSTOMER_REACTIVATED',
+        {
+          entityType: 'Customer',
+          entityId: reactivated.id,
+          before: { isActive: false },
+          after: { isActive: true },
+        },
+      );
+
+      return reactivated;
+    });
+  }
+
   async getCustomerCreditProfile(customerId: string) {
     const customer = await this.prisma.customer.findUnique({
       where: { id: customerId },

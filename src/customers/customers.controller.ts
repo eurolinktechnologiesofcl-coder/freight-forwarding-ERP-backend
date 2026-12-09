@@ -63,6 +63,15 @@ export class CustomersController {
     return this.customersService.deactivateCustomer(id, user.id);
   }
 
+  @Patch(':id/reactivate')
+  @RequirePermissions('customers.update')
+  reactivateCustomer(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.customersService.reactivateCustomer(id, user.id);
+  }
+
   @Get(':id/credit-profile')
   @RequirePermissions('customer_credit.read')
   getCustomerCreditProfile(@Param('id', ParseUUIDPipe) id: string) {

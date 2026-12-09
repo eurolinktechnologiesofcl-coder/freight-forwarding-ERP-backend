@@ -51,7 +51,7 @@ const RATE_CARD_SELECT = {
   createdAt: true,
   updatedAt: true,
   vendor: {
-    select: { id: true, code: true, name: true, vendorType: true, isActive: true },
+    select: { id: true, code: true, name: true, email: true, vendorType: true, isActive: true },
   },
   chargeCode: {
     select: { id: true, code: true, name: true, category: true, isActive: true },

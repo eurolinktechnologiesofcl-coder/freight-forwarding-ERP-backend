@@ -64,7 +64,7 @@ export class EnquiriesController {
   }
 
   @Patch(':id/cancel')
-  @RequirePermissions('enquiries.update')
+  @RequirePermissions('enquiries.cancel')
   cancelEnquiry(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: CancelEnquiryDto,

@@ -7,6 +7,7 @@ import {
   IsString,
   IsUUID,
   MaxLength,
+  ValidateIf,
 } from 'class-validator';
 
 export class CreateEnquiryDto {
@@ -18,11 +19,21 @@ export class CreateEnquiryDto {
   @MaxLength(40)
   enquiryNo!: string;
 
+  @IsOptional()
   @IsEnum(TransportMode)
-  mode!: TransportMode;
+  mode?: TransportMode;
 
+  @ValidateIf(
+    (o: CreateEnquiryDto) =>
+      !o.leadId || (o.customerId !== undefined && o.customerId !== null),
+  )
   @IsUUID()
-  customerId!: string;
+  customerId?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_, value: unknown) => value !== null)
+  @IsUUID()
+  leadId?: string | null;
 
   @IsOptional()
   @IsUUID()
