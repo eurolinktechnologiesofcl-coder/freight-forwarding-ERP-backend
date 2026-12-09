@@ -1,0 +1,26 @@
+name: Deploy Backend to VPS
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            set -e
+            cd /var/www/freight-backend/freight-forwarding-ERP-backend
+            git checkout -- tsconfig.build.tsbuildinfo 2>/dev/null || true
+            git pull origin main
+            npx pnpm install --frozen-lockfile
+            npx prisma generate
+            npx prisma migrate deploy
+            npx pnpm run build
+            pm2 restart freight-erp-api
