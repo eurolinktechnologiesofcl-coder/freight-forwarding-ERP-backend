@@ -13,19 +13,13 @@ import { NotificationsService } from './notifications.service.js';
   imports: [ConfigModule],
   controllers: [NotificationTemplatesController, NotificationsController],
   providers: [
-    DevEmailProvider,
-    SmtpEmailProvider,
     {
       provide: EMAIL_PROVIDER,
-      inject: [ConfigService, DevEmailProvider, SmtpEmailProvider],
-      useFactory: (
-        configService: ConfigService,
-        devEmailProvider: DevEmailProvider,
-        smtpEmailProvider: SmtpEmailProvider,
-      ) => {
+      inject: [ConfigService],
+      useFactory: (configService: ConfigService) => {
         const smtpHost = configService.get<string>('SMTP_HOST')?.trim();
         if (smtpHost) {
-          return smtpEmailProvider;
+          return new SmtpEmailProvider(configService);
         }
         const nodeEnv = configService
           .get<string>('NODE_ENV')
@@ -36,7 +30,7 @@ import { NotificationsService } from './notifications.service.js';
             'No production email provider is configured. DevEmailProvider is forbidden in production.',
           );
         }
-        return devEmailProvider;
+        return new DevEmailProvider(configService);
       },
     },
     NotificationsService,
