@@ -6,6 +6,7 @@ import { ApprovalsController } from './approvals.controller.js';
 import { ApprovalsService } from './approvals.service.js';
 import { ApBillApprovalTargetHandler } from './handlers/ap-bill-approval.target-handler.js';
 import { CostingVersionApprovalTargetHandler } from './handlers/costing-version-approval.target-handler.js';
+import { JobCreditHoldApprovalTargetHandler } from './handlers/job-credit-hold-approval.target-handler.js';
 import { JournalApprovalTargetHandler } from './handlers/journal-approval.target-handler.js';
 import { QuotationVersionApprovalTargetHandler } from './handlers/quotation-version-approval.target-handler.js';
 
@@ -20,6 +21,7 @@ import { QuotationVersionApprovalTargetHandler } from './handlers/quotation-vers
     ApBillApprovalTargetHandler,
     CostingVersionApprovalTargetHandler,
     QuotationVersionApprovalTargetHandler,
+    JobCreditHoldApprovalTargetHandler,
   ],
   exports: [
     ApprovalsService,
@@ -35,6 +37,7 @@ export class ApprovalsModule implements OnModuleInit {
     private readonly apBillHandler: ApBillApprovalTargetHandler,
     private readonly costingVersionHandler: CostingVersionApprovalTargetHandler,
     private readonly quotationVersionHandler: QuotationVersionApprovalTargetHandler,
+    private readonly jobCreditHoldHandler: JobCreditHoldApprovalTargetHandler,
   ) {}
 
   onModuleInit(): void {
@@ -42,5 +45,6 @@ export class ApprovalsModule implements OnModuleInit {
     this.registry.register(this.apBillHandler);
     this.registry.register(this.costingVersionHandler);
     this.registry.register(this.quotationVersionHandler);
+    this.registry.register(this.jobCreditHoldHandler);
   }
 }

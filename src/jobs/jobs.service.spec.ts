@@ -4,12 +4,26 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  ApprovalEntityType,
   CreditCheckResult,
   CreditHoldReleaseType,
   JobCreditCheckStatus,
 } from '@prisma/client';
 import { describe, expect, it, vi } from 'vitest';
 import { JobsService } from './jobs.service.js';
+
+function createApprovalsServiceMock() {
+  return {
+    submitTargetApproval: vi.fn(),
+  };
+}
+
+function createService(
+  prisma: ReturnType<typeof createPrismaMock>,
+  approvalsService = createApprovalsServiceMock(),
+) {
+  return new JobsService(prisma as never, approvalsService as never);
+}
 
 function createPrismaMock() {
   const tx = {
@@ -51,7 +65,7 @@ describe('JobsService', () => {
     prisma.job.findMany.mockResolvedValue([{ id: 'job-1', jobNo: 'JOB-202612-00001' }]);
     prisma.job.count.mockResolvedValue(1);
 
-    const service = new JobsService(prisma as never);
+    const service = createService(prisma);
     const res = await service.listJobs({ page: 1, limit: 25 });
 
     expect(res.data).toHaveLength(1);
@@ -62,7 +76,7 @@ describe('JobsService', () => {
     const prisma = createPrismaMock();
     prisma.job.findUnique.mockResolvedValue(null);
 
-    const service = new JobsService(prisma as never);
+    const service = createService(prisma);
     await expect(service.getJobById('missing-id')).rejects.toThrow(
       NotFoundException,
     );
@@ -96,7 +110,7 @@ describe('JobsService', () => {
       isCreditHold: false,
     });
 
-    const service = new JobsService(prisma as never);
+    const service = createService(prisma);
     const updated = await service.runCreditCheck('job-1', 'user-1');
 
     expect(prisma.tx.customerCreditCheck.create).toHaveBeenCalledWith(
@@ -138,7 +152,7 @@ describe('JobsService', () => {
       isCreditHold: true,
     });
 
-    const service = new JobsService(prisma as never);
+    const service = createService(prisma);
     const updated = await service.runCreditCheck('job-1', 'user-1');
 
     expect(prisma.tx.customerCreditCheck.create).toHaveBeenCalledWith(
@@ -154,7 +168,7 @@ describe('JobsService', () => {
 
   it('requires paymentReference for ADVANCE_PAYMENT credit hold release', async () => {
     const prisma = createPrismaMock();
-    const service = new JobsService(prisma as never);
+    const service = createService(prisma);
 
     await expect(
       service.releaseCreditHold(
@@ -168,24 +182,19 @@ describe('JobsService', () => {
     ).rejects.toThrow(BadRequestException);
   });
 
-  it('releases credit hold on management approval', async () => {
+  it('submits JOB_CREDIT_HOLD approval request on management approval', async () => {
     const prisma = createPrismaMock();
-    prisma.tx.job.findUnique.mockResolvedValue({
+    const approvalsService = createApprovalsServiceMock();
+    approvalsService.submitTargetApproval.mockResolvedValue({ id: 'apr-1' });
+    prisma.job.findUnique.mockResolvedValue({
       id: 'job-1',
       jobNo: 'JOB-202612-00001',
-      customerId: 'cust-1',
       creditCheckStatus: JobCreditCheckStatus.ON_HOLD,
       isCreditHold: true,
-      closureStatus: 'OPEN',
-    });
-    prisma.tx.job.update.mockResolvedValue({
-      id: 'job-1',
-      creditCheckStatus: JobCreditCheckStatus.CLEARED,
-      isCreditHold: false,
     });
 
-    const service = new JobsService(prisma as never);
-    const updated = await service.releaseCreditHold(
+    const service = createService(prisma, approvalsService);
+    const result = await service.releaseCreditHold(
       'job-1',
       {
         releaseType: CreditHoldReleaseType.MANAGEMENT_APPROVAL,
@@ -194,12 +203,23 @@ describe('JobsService', () => {
       'user-1',
     );
 
-    expect(prisma.tx.creditHoldRelease.create).toHaveBeenCalledTimes(1);
-    expect(updated.isCreditHold).toBe(false);
-    expect(updated.creditCheckStatus).toBe(JobCreditCheckStatus.CLEARED);
+    expect(approvalsService.submitTargetApproval).toHaveBeenCalledWith(
+      ApprovalEntityType.JOB_CREDIT_HOLD,
+      'job-1',
+      'user-1',
+      {
+        comment: 'Approved by Finance Controller',
+        workflowPolicySnapshot: {
+          releaseReason: 'Approved by Finance Controller',
+        },
+      },
+    );
+    expect(prisma.tx.creditHoldRelease.create).not.toHaveBeenCalled();
+    expect(result.isCreditHold).toBe(true);
+    expect(result.creditCheckStatus).toBe(JobCreditCheckStatus.ON_HOLD);
   });
 
-  it('rejects releasing a job that is not on credit hold', async () => {
+  it('rejects releasing a job that is not on credit hold via ADVANCE_PAYMENT', async () => {
     const prisma = createPrismaMock();
     prisma.tx.job.findUnique.mockResolvedValue({
       id: 'job-1',
@@ -210,12 +230,13 @@ describe('JobsService', () => {
       closureStatus: 'OPEN',
     });
 
-    const service = new JobsService(prisma as never);
+    const service = createService(prisma);
     await expect(
       service.releaseCreditHold(
         'job-1',
         {
-          releaseType: CreditHoldReleaseType.MANAGEMENT_APPROVAL,
+          releaseType: CreditHoldReleaseType.ADVANCE_PAYMENT,
+          paymentReference: 'PAY-123',
           reason: 'Not needed',
         },
         'user-1',

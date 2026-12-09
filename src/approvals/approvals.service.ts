@@ -340,6 +340,10 @@ export class ApprovalsService {
     entityType: ApprovalEntityType,
     targetId: string,
     actorId: string,
+    options?: {
+      comment?: string;
+      workflowPolicySnapshot?: Prisma.InputJsonValue;
+    },
   ) {
     const handler = this.handlerRegistry.getHandler(entityType);
 
@@ -369,6 +373,9 @@ export class ApprovalsService {
           context,
         );
 
+        const workflowPolicySnapshot =
+          options?.workflowPolicySnapshot ?? context.workflowPolicySnapshot;
+
         const created = await tx.approvalRequest.create({
           data: {
             entityType,
@@ -385,8 +392,8 @@ export class ApprovalsService {
             currentStep: 1,
             totalSteps: selected.steps.length,
             status: ApprovalRequestStatus.PENDING,
-            ...(context.workflowPolicySnapshot !== null
-              ? { workflowPolicySnapshot: context.workflowPolicySnapshot }
+            ...(workflowPolicySnapshot !== null
+              ? { workflowPolicySnapshot }
               : {}),
             ...handler.buildTargetCreateFields(targetId),
             steps: {
@@ -406,6 +413,7 @@ export class ApprovalsService {
             stepOrder: 1,
             actorId,
             action: ApprovalActionType.SUBMITTED,
+            ...(options?.comment ? { comment: options.comment } : {}),
           },
         });
 

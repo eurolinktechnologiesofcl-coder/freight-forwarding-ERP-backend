@@ -5,11 +5,13 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  ApprovalEntityType,
   CreditCheckResult,
   CreditHoldReleaseType,
   JobCreditCheckStatus,
   Prisma,
 } from '@prisma/client';
+import { ApprovalsService } from '../approvals/approvals.service.js';
 import { PrismaService } from '../database/prisma.service.js';
 import type { ListJobsQueryDto } from './dto/list-jobs-query.dto.js';
 import type { ReleaseCreditHoldDto } from './dto/release-credit-hold.dto.js';
@@ -145,7 +147,10 @@ const JOB_INCLUDE = {
 
 @Injectable()
 export class JobsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly approvalsService: ApprovalsService,
+  ) {}
 
   async listJobs(
     query: ListJobsQueryDto,
@@ -346,6 +351,19 @@ export class JobsService {
     dto: ReleaseCreditHoldDto,
     actorId: string,
   ) {
+    if (dto.releaseType === CreditHoldReleaseType.MANAGEMENT_APPROVAL) {
+      await this.approvalsService.submitTargetApproval(
+        ApprovalEntityType.JOB_CREDIT_HOLD,
+        id,
+        actorId,
+        {
+          comment: dto.reason.trim(),
+          workflowPolicySnapshot: { releaseReason: dto.reason.trim() },
+        },
+      );
+      return this.getJobById(id);
+    }
+
     if (
       dto.releaseType === CreditHoldReleaseType.ADVANCE_PAYMENT &&
       !dto.paymentReference?.trim()
