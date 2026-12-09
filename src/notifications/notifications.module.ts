@@ -7,6 +7,7 @@ import {
   NotificationsController,
   NotificationTemplatesController,
 } from './notifications.controller.js';
+import { NotificationsOutboxWorker } from './notifications-outbox.worker.js';
 import { NotificationsService } from './notifications.service.js';
 
 @Module({
@@ -34,6 +35,7 @@ import { NotificationsService } from './notifications.service.js';
       },
     },
     NotificationsService,
+    NotificationsOutboxWorker,
   ],
   exports: [NotificationsService, EMAIL_PROVIDER],
 })

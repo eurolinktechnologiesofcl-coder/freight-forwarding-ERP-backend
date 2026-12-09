@@ -61,6 +61,7 @@ export class NotificationsService {
   private readonly defaultMaxRetries: number;
   private readonly retryBaseSeconds: number;
   private readonly leaseSeconds: number;
+  private readonly queuedListeners = new Set<() => void>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -339,6 +340,10 @@ export class NotificationsService {
         });
       }
 
+      if (!txClient && created.deliveryStatus === 'QUEUED') {
+        this.notifyQueuedListeners();
+      }
+
       return created;
     } catch (error) {
       if (this.isPrismaUniqueError(error)) {
@@ -395,7 +400,7 @@ export class NotificationsService {
     notificationId: string,
     actorId: string,
   ): Promise<CustomerNotification> {
-    return this.prisma.$transaction(async (tx) => {
+    const updated = await this.prisma.$transaction(async (tx) => {
       const rows = await tx.$queryRaw<Array<{ id: string; delivery_status: string }>>`
         SELECT id, delivery_status
         FROM customer_notifications
@@ -413,7 +418,7 @@ export class NotificationsService {
         );
       }
 
-      const updated = await tx.customerNotification.update({
+      const retried = await tx.customerNotification.update({
         where: { id: notificationId },
         data: {
           deliveryStatus: 'QUEUED',
@@ -433,8 +438,11 @@ export class NotificationsService {
         },
       });
 
-      return updated;
+      return retried;
     });
+
+    this.notifyQueuedListeners();
+    return updated;
   }
 
   async listJobNotifications(jobId: string): Promise<CustomerNotification[]> {
@@ -652,6 +660,24 @@ export class NotificationsService {
 
       return exhausted ? 'FAILED' : 'RETRIED';
     });
+  }
+
+  onNotificationQueued(listener: () => void): () => void {
+    this.queuedListeners.add(listener);
+    return () => {
+      this.queuedListeners.delete(listener);
+    };
+  }
+
+  private notifyQueuedListeners(): void {
+    for (const listener of this.queuedListeners) {
+      try {
+        listener();
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        this.logger.error(`Queued notification listener failed: ${msg}`);
+      }
+    }
   }
 
   private parsePositiveInt(raw: string | undefined, fallback: number): number {
