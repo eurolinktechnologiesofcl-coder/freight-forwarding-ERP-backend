@@ -1479,8 +1479,8 @@ describe.skipIf(!testDbUrl)('ChargeCodes PostgreSQL Integration', () => {
             code: `ORD-${runSuffix}`,
             name: 'Ordered COA Locks',
             category: ChargeCategory.FREIGHT,
-            revenueAccountId: highCoaId,
-            costAccountId: lowCoaId,
+            revenueAccountId: coaA.id,
+            costAccountId: coaB.id,
           },
           actorId,
         );

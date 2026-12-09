@@ -6,6 +6,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import {
+  AccountType,
   ApAllocationStatus,
   ApBillStatus,
   ApPaymentBatchItemStatus,
@@ -17,6 +18,7 @@ import {
   Prisma,
 } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
+import { lockAndValidateOpenPeriodByDate } from '../accounting-periods/period-lock.util.js';
 import type {
   CreateApPaymentBatchDto,
   CreateApPaymentDto,
@@ -26,6 +28,26 @@ import type {
 @Injectable()
 export class ApPaymentsService {
   constructor(private readonly prisma: PrismaService) {}
+
+  private async validateBankGlAccount(
+    tx: Prisma.TransactionClient,
+    bankGlAccountId: string,
+  ): Promise<void> {
+    const bankAccount = await tx.chartOfAccount.findUnique({
+      where: { id: bankGlAccountId },
+      select: { id: true, isActive: true, isPosting: true, accountType: true },
+    });
+    if (
+      !bankAccount ||
+      !bankAccount.isActive ||
+      !bankAccount.isPosting ||
+      bankAccount.accountType !== AccountType.ASSET
+    ) {
+      throw new BadRequestException(
+        'Invalid, inactive, non-posting, or non-ASSET bank GL account',
+      );
+    }
+  }
 
   async listPayments(vendorId?: string, status?: ApPaymentStatus) {
     return this.prisma.apPayment.findMany({
@@ -98,7 +120,15 @@ export class ApPaymentsService {
     }
 
     return this.prisma.$transaction(async (tx) => {
-      const config = await tx.accountingConfig.findFirst({
+      await tx.$executeRaw`
+      SELECT id
+      FROM accounting_configs
+      WHERE is_active = true
+      ORDER BY id ASC
+      FOR SHARE
+    `;
+
+    const config = await tx.accountingConfig.findFirst({
         where: { isActive: true },
         orderBy: { createdAt: 'asc' },
       });
@@ -114,13 +144,7 @@ export class ApPaymentsService {
         throw new NotFoundException(`Vendor ${dto.vendorId} not found`);
       }
 
-      const bankAccount = await tx.chartOfAccount.findUnique({
-        where: { id: dto.bankGlAccountId },
-        select: { id: true, isActive: true, isPosting: true },
-      });
-      if (!bankAccount || !bankAccount.isActive || !bankAccount.isPosting) {
-        throw new BadRequestException('Invalid or inactive bank GL account');
-      }
+      await this.validateBankGlAccount(tx, dto.bankGlAccountId);
 
       const exchangeRate = Number(dto.exchangeRate ?? '1');
       if (!Number.isFinite(exchangeRate) || exchangeRate <= 0) {
@@ -256,6 +280,16 @@ export class ApPaymentsService {
       );
     }
 
+    await this.validateBankGlAccount(tx, payment.bankGlAccountId);
+
+    await tx.$executeRaw`
+      SELECT id
+      FROM accounting_configs
+      WHERE is_active = true
+      ORDER BY id ASC
+      FOR SHARE
+    `;
+
     const config = await tx.accountingConfig.findFirst({
       where: { isActive: true },
       orderBy: { createdAt: 'asc' },
@@ -266,20 +300,11 @@ export class ApPaymentsService {
       );
     }
 
-    const period = await tx.accountingPeriod.findFirst({
-      where: {
-        status: 'OPEN',
-        startDate: { lte: payment.paymentDate },
-        endDate: { gte: payment.paymentDate },
-        fiscalYear: { status: 'OPEN' },
-      },
-      include: { fiscalYear: true },
-    });
-    if (!period) {
-      throw new UnprocessableEntityException(
-        'No open accounting period found for payment date',
-      );
-    }
+    const period = await lockAndValidateOpenPeriodByDate(
+      tx,
+      payment.paymentDate,
+      'No open accounting period found for payment date',
+    );
 
     const entryNumber = await this.generateSequenceNumber(tx, 'JE', 'journal_entries', 'entry_number');
     const now = new Date();
@@ -446,13 +471,7 @@ export class ApPaymentsService {
 
   async createBatch(dto: CreateApPaymentBatchDto, actorId: string) {
     return this.prisma.$transaction(async (tx) => {
-      const bankAccount = await tx.chartOfAccount.findUnique({
-        where: { id: dto.bankGlAccountId },
-        select: { id: true, isActive: true, isPosting: true },
-      });
-      if (!bankAccount || !bankAccount.isActive || !bankAccount.isPosting) {
-        throw new BadRequestException('Invalid or inactive bank GL account');
-      }
+      await this.validateBankGlAccount(tx, dto.bankGlAccountId);
 
       const billIds = dto.items.map((i) => i.billId);
       const bills = await tx.apBill.findMany({
@@ -549,7 +568,15 @@ export class ApPaymentsService {
         throw new ConflictException(`Batch ${batch.batchNumber} is already completed`);
       }
 
-      const config = await tx.accountingConfig.findFirst({
+      await tx.$executeRaw`
+      SELECT id
+      FROM accounting_configs
+      WHERE is_active = true
+      ORDER BY id ASC
+      FOR SHARE
+    `;
+
+    const config = await tx.accountingConfig.findFirst({
         where: { isActive: true },
         orderBy: { createdAt: 'asc' },
       });

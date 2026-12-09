@@ -15,6 +15,7 @@ import {
   SalaryAdvanceStatus,
 } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
+import { lockAndValidateOpenPeriodByDate } from '../accounting-periods/period-lock.util.js';
 import type {
   CreateEmployeeLoanDto,
   CreateSalaryAdvanceDto,
@@ -496,6 +497,14 @@ export class PayrollService {
         );
       }
 
+      await tx.$executeRaw`
+        SELECT id
+        FROM accounting_configs
+        WHERE is_active = true
+        ORDER BY id ASC
+        FOR SHARE
+      `;
+
       const config = await tx.accountingConfig.findFirst({
         where: { isActive: true },
         orderBy: { createdAt: 'asc' },
@@ -507,19 +516,11 @@ export class PayrollService {
       }
 
       const postDate = dto.postingDate ? new Date(dto.postingDate) : new Date();
-      const period = await tx.accountingPeriod.findFirst({
-        where: {
-          status: 'OPEN',
-          startDate: { lte: postDate },
-          endDate: { gte: postDate },
-          fiscalYear: { status: 'OPEN' },
-        },
-      });
-      if (!period) {
-        throw new UnprocessableEntityException(
-          'No open accounting period for payroll posting date',
-        );
-      }
+      const period = await lockAndValidateOpenPeriodByDate(
+        tx,
+        postDate,
+        'No open accounting period for payroll posting date',
+      );
 
       const gross = Number(run.totalGross);
       const net = Number(run.totalNet);

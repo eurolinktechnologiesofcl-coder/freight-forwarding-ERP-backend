@@ -5,6 +5,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import {
+  AccountType,
   ApBillStatus,
   ChargeCategory,
   CostingVersionStatus,
@@ -46,6 +47,7 @@ interface LockedChargeCodeRow {
 
 interface LockedAccountRow {
   id: string;
+  account_type: AccountType;
   is_active: boolean;
   is_posting: boolean;
 }
@@ -112,7 +114,8 @@ export class ChargeCodesService {
       return await this.prisma.$transaction(async (tx) => {
         // Canonical lock order: chart_of_accounts (ASC UUID FOR SHARE) -> tax_types (FOR SHARE)
         await this.lockAndValidateMappingReferences(tx, {
-          accountIds: [revenueAccountId, costAccountId],
+          revenueAccountId,
+          costAccountId,
           taxTypeId: defaultTaxTypeId,
         });
 
@@ -255,7 +258,8 @@ export class ChargeCodesService {
       return await this.prisma.$transaction(async (tx) => {
         // Canonical lock order: chart_of_accounts (ASC UUID FOR SHARE) -> tax_types (FOR SHARE) -> charge_codes (FOR UPDATE)
         await this.lockAndValidateMappingReferences(tx, {
-          accountIds: [targetRevenueAccountId, targetCostAccountId],
+          revenueAccountId: targetRevenueAccountId,
+          costAccountId: targetCostAccountId,
           taxTypeId: targetTaxTypeId,
         });
 
@@ -506,17 +510,23 @@ export class ChargeCodesService {
   private async lockAndValidateMappingReferences(
     tx: Prisma.TransactionClient,
     params: {
-      accountIds: Array<string | null>;
+      revenueAccountId: string | null;
+      costAccountId: string | null;
       taxTypeId: string | null;
     },
   ): Promise<void> {
     const sortedAccountIds = Array.from(
-      new Set(params.accountIds.filter((id): id is string => Boolean(id))),
+      new Set(
+        [params.revenueAccountId, params.costAccountId].filter(
+          (id): id is string => Boolean(id),
+        ),
+      ),
     ).sort((a, b) => a.localeCompare(b));
 
+    const accountMap = new Map<string, LockedAccountRow>();
     for (const accountId of sortedAccountIds) {
       const rows = await tx.$queryRaw<LockedAccountRow[]>`
-        SELECT id, is_active, is_posting
+        SELECT id, account_type, is_active, is_posting
         FROM chart_of_accounts
         WHERE id = ${accountId}::uuid
         FOR SHARE
@@ -530,6 +540,25 @@ export class ChargeCodesService {
       if (!account.is_active || !account.is_posting) {
         throw new UnprocessableEntityException(
           `Ledger account ${accountId} must be an active posting account`,
+        );
+      }
+      accountMap.set(accountId, account);
+    }
+
+    if (params.revenueAccountId) {
+      const revAccount = accountMap.get(params.revenueAccountId);
+      if (!revAccount || revAccount.account_type !== AccountType.REVENUE) {
+        throw new UnprocessableEntityException(
+          `Revenue account ${params.revenueAccountId} must have account type REVENUE`,
+        );
+      }
+    }
+
+    if (params.costAccountId) {
+      const costAccount = accountMap.get(params.costAccountId);
+      if (!costAccount || costAccount.account_type !== AccountType.EXPENSE) {
+        throw new UnprocessableEntityException(
+          `Cost account ${params.costAccountId} must have account type EXPENSE`,
         );
       }
     }

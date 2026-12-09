@@ -3,7 +3,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { ChargeCategory, Prisma } from '@prisma/client';
+import { AccountType, ChargeCategory, Prisma } from '@prisma/client';
 import { vi } from 'vitest';
 import { PrismaService } from '../database/prisma.service.js';
 import { ChargeCodesService } from './charge-codes.service.js';
@@ -109,8 +109,8 @@ describe('ChargeCodesService', () => {
 
   it('creates a charge code with valid COA and TaxType mappings locked in ascending order', async () => {
     txMock.$queryRaw
-      .mockResolvedValueOnce([{ id: revAcctId, is_active: true, is_posting: true }])
-      .mockResolvedValueOnce([{ id: costAcctId, is_active: true, is_posting: true }])
+      .mockResolvedValueOnce([{ id: revAcctId, account_type: AccountType.REVENUE, is_active: true, is_posting: true }])
+      .mockResolvedValueOnce([{ id: costAcctId, account_type: AccountType.EXPENSE, is_active: true, is_posting: true }])
       .mockResolvedValueOnce([{ id: taxTypeId, is_active: true }]);
     txMock.chargeCode.findUnique.mockResolvedValue(null);
     txMock.chargeCode.create.mockResolvedValue({
@@ -142,7 +142,7 @@ describe('ChargeCodesService', () => {
 
   it('rejects inactive COA, non-posting COA, and inactive TaxType', async () => {
     txMock.$queryRaw.mockResolvedValueOnce([
-      { id: revAcctId, is_active: false, is_posting: true },
+      { id: revAcctId, account_type: AccountType.REVENUE, is_active: false, is_posting: true },
     ]);
     await expect(
       service.createChargeCode(
@@ -157,7 +157,7 @@ describe('ChargeCodesService', () => {
     ).rejects.toThrow(UnprocessableEntityException);
 
     txMock.$queryRaw.mockResolvedValueOnce([
-      { id: costAcctId, is_active: true, is_posting: false },
+      { id: costAcctId, account_type: AccountType.EXPENSE, is_active: true, is_posting: false },
     ]);
     await expect(
       service.createChargeCode(
@@ -219,8 +219,8 @@ describe('ChargeCodesService', () => {
 
     // Preserve omitted mappings
     txMock.$queryRaw
-      .mockResolvedValueOnce([{ id: revAcctId, is_active: true, is_posting: true }])
-      .mockResolvedValueOnce([{ id: costAcctId, is_active: true, is_posting: true }])
+      .mockResolvedValueOnce([{ id: revAcctId, account_type: AccountType.REVENUE, is_active: true, is_posting: true }])
+      .mockResolvedValueOnce([{ id: costAcctId, account_type: AccountType.EXPENSE, is_active: true, is_posting: true }])
       .mockResolvedValueOnce([{ id: taxTypeId, is_active: true }])
       .mockResolvedValueOnce([
         {
@@ -291,8 +291,8 @@ describe('ChargeCodesService', () => {
 
     // Mapping drift detected -> 409 ConflictException
     txMock.$queryRaw
-      .mockResolvedValueOnce([{ id: revAcctId, is_active: true, is_posting: true }])
-      .mockResolvedValueOnce([{ id: costAcctId, is_active: true, is_posting: true }])
+      .mockResolvedValueOnce([{ id: revAcctId, account_type: AccountType.REVENUE, is_active: true, is_posting: true }])
+      .mockResolvedValueOnce([{ id: costAcctId, account_type: AccountType.EXPENSE, is_active: true, is_posting: true }])
       .mockResolvedValueOnce([{ id: taxTypeId, is_active: true }])
       .mockResolvedValueOnce([
         {
@@ -417,5 +417,97 @@ describe('ChargeCodesService', () => {
     await expect(service.getChargeCodeById(ccId)).rejects.toThrow(
       NotFoundException,
     );
+  });
+
+  describe('GL Account Type Validation', () => {
+    it.each([AccountType.LIABILITY, AccountType.REVENUE, AccountType.ASSET, AccountType.EQUITY])(
+      'rejects costAccountId with %s account type on create',
+      async (badType) => {
+        txMock.$queryRaw.mockResolvedValueOnce([
+          { id: costAcctId, account_type: badType, is_active: true, is_posting: true },
+        ]);
+
+        await expect(
+          service.createChargeCode(
+            {
+              code: 'BADCOST',
+              name: 'Bad Cost',
+              category: ChargeCategory.FREIGHT,
+              costAccountId: costAcctId,
+            },
+            actorId,
+          ),
+        ).rejects.toThrow(UnprocessableEntityException);
+      },
+    );
+
+    it.each([AccountType.EXPENSE, AccountType.ASSET, AccountType.LIABILITY, AccountType.EQUITY])(
+      'rejects revenueAccountId with %s account type on create',
+      async (badType) => {
+        txMock.$queryRaw.mockResolvedValueOnce([
+          { id: revAcctId, account_type: badType, is_active: true, is_posting: true },
+        ]);
+
+        await expect(
+          service.createChargeCode(
+            {
+              code: 'BADREV',
+              name: 'Bad Rev',
+              category: ChargeCategory.FREIGHT,
+              revenueAccountId: revAcctId,
+            },
+            actorId,
+          ),
+        ).rejects.toThrow(UnprocessableEntityException);
+      },
+    );
+
+    it('rejects nonexistent costAccountId on create', async () => {
+      txMock.$queryRaw.mockResolvedValueOnce([]);
+
+      await expect(
+        service.createChargeCode(
+          {
+            code: 'MISSING',
+            name: 'Missing Acct',
+            category: ChargeCategory.FREIGHT,
+            costAccountId: costAcctId,
+          },
+          actorId,
+        ),
+      ).rejects.toThrow(UnprocessableEntityException);
+    });
+
+    it('rejects invalid costAccountId account type on updateChargeCode', async () => {
+      prismaMock.chargeCode.findUnique.mockResolvedValueOnce({
+        id: ccId,
+        defaultTaxTypeId: null,
+        revenueAccountId: null,
+        costAccountId: null,
+      });
+      txMock.$queryRaw.mockResolvedValueOnce([
+        { id: costAcctId, account_type: AccountType.ASSET, is_active: true, is_posting: true },
+      ]);
+
+      await expect(
+        service.updateChargeCode(ccId, { costAccountId: costAcctId }, actorId),
+      ).rejects.toThrow(UnprocessableEntityException);
+    });
+
+    it('rejects invalid revenueAccountId account type on updateChargeCode', async () => {
+      prismaMock.chargeCode.findUnique.mockResolvedValueOnce({
+        id: ccId,
+        defaultTaxTypeId: null,
+        revenueAccountId: null,
+        costAccountId: null,
+      });
+      txMock.$queryRaw.mockResolvedValueOnce([
+        { id: revAcctId, account_type: AccountType.EXPENSE, is_active: true, is_posting: true },
+      ]);
+
+      await expect(
+        service.updateChargeCode(ccId, { revenueAccountId: revAcctId }, actorId),
+      ).rejects.toThrow(UnprocessableEntityException);
+    });
   });
 });

@@ -6,6 +6,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import {
+  AccountType,
   ArAllocationStatus,
   ArInvoiceStatus,
   ArReceiptStatus,
@@ -15,11 +16,32 @@ import {
   Prisma,
 } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
+import { lockAndValidateOpenPeriodByDate } from '../accounting-periods/period-lock.util.js';
 import type { CreateArReceiptDto } from './dto/ar.dto.js';
 
 @Injectable()
 export class ArReceiptsService {
   constructor(private readonly prisma: PrismaService) {}
+
+  private async validateBankGlAccount(
+    tx: Prisma.TransactionClient,
+    bankGlAccountId: string,
+  ): Promise<void> {
+    const bankAccount = await tx.chartOfAccount.findUnique({
+      where: { id: bankGlAccountId },
+      select: { id: true, isActive: true, isPosting: true, accountType: true },
+    });
+    if (
+      !bankAccount ||
+      !bankAccount.isActive ||
+      !bankAccount.isPosting ||
+      bankAccount.accountType !== AccountType.ASSET
+    ) {
+      throw new BadRequestException(
+        'Invalid, inactive, non-posting, or non-ASSET bank GL account',
+      );
+    }
+  }
 
   async listReceipts(customerId?: string, status?: ArReceiptStatus) {
     return this.prisma.arReceipt.findMany({
@@ -60,6 +82,14 @@ export class ArReceiptsService {
     }
 
     return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`
+        SELECT id
+        FROM accounting_configs
+        WHERE is_active = true
+        ORDER BY id ASC
+        FOR SHARE
+      `;
+
       const config = await tx.accountingConfig.findFirst({
         where: { isActive: true },
         orderBy: { createdAt: 'asc' },
@@ -76,13 +106,7 @@ export class ArReceiptsService {
         throw new NotFoundException(`Customer ${dto.customerId} not found`);
       }
 
-      const bankAccount = await tx.chartOfAccount.findUnique({
-        where: { id: dto.bankGlAccountId },
-        select: { id: true, isActive: true, isPosting: true },
-      });
-      if (!bankAccount || !bankAccount.isActive || !bankAccount.isPosting) {
-        throw new BadRequestException('Invalid or inactive bank GL account');
-      }
+      await this.validateBankGlAccount(tx, dto.bankGlAccountId);
 
       const exchangeRate = Number(dto.exchangeRate ?? '1');
       if (!Number.isFinite(exchangeRate) || exchangeRate <= 0) {
@@ -209,6 +233,16 @@ export class ArReceiptsService {
         throw new ConflictException(`Only DRAFT receipts can be posted`);
       }
 
+      await this.validateBankGlAccount(tx, receipt.bankGlAccountId);
+
+      await tx.$executeRaw`
+        SELECT id
+        FROM accounting_configs
+        WHERE is_active = true
+        ORDER BY id ASC
+        FOR SHARE
+      `;
+
       const config = await tx.accountingConfig.findFirst({
         where: { isActive: true },
         orderBy: { createdAt: 'asc' },
@@ -219,19 +253,11 @@ export class ArReceiptsService {
         );
       }
 
-      const period = await tx.accountingPeriod.findFirst({
-        where: {
-          status: 'OPEN',
-          startDate: { lte: receipt.receiptDate },
-          endDate: { gte: receipt.receiptDate },
-          fiscalYear: { status: 'OPEN' },
-        },
-      });
-      if (!period) {
-        throw new UnprocessableEntityException(
-          'No open accounting period found for receipt date',
-        );
-      }
+      const period = await lockAndValidateOpenPeriodByDate(
+        tx,
+        receipt.receiptDate,
+        'No open accounting period found for receipt date',
+      );
 
       const entryNumber = await this.generateSequenceNumber(
         tx,

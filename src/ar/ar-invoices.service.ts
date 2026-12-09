@@ -17,6 +17,7 @@ import {
   Prisma,
 } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
+import { lockAndValidateOpenPeriodByDate } from '../accounting-periods/period-lock.util.js';
 import type {
   CreateArInvoiceDto,
   CreateArNoteDto,
@@ -120,6 +121,14 @@ export class ArInvoicesService {
 
   async createDraft(dto: CreateArInvoiceDto, actorId: string) {
     return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`
+        SELECT id
+        FROM accounting_configs
+        WHERE is_active = true
+        ORDER BY id ASC
+        FOR SHARE
+      `;
+
       const config = await tx.accountingConfig.findFirst({
         where: { isActive: true },
         orderBy: { createdAt: 'asc' },
@@ -393,6 +402,14 @@ export class ArInvoicesService {
         throw new ConflictException(`Only APPROVED invoices can be posted to GL`);
       }
 
+      await tx.$executeRaw`
+        SELECT id
+        FROM accounting_configs
+        WHERE is_active = true
+        ORDER BY id ASC
+        FOR SHARE
+      `;
+
       const config = await tx.accountingConfig.findFirst({
         where: { isActive: true },
         orderBy: { createdAt: 'asc' },
@@ -403,19 +420,11 @@ export class ArInvoicesService {
         );
       }
 
-      const period = await tx.accountingPeriod.findFirst({
-        where: {
-          status: 'OPEN',
-          startDate: { lte: inv.invoiceDate },
-          endDate: { gte: inv.invoiceDate },
-          fiscalYear: { status: 'OPEN' },
-        },
-      });
-      if (!period) {
-        throw new UnprocessableEntityException(
-          'No open accounting period found for invoice date',
-        );
-      }
+      const period = await lockAndValidateOpenPeriodByDate(
+        tx,
+        inv.invoiceDate,
+        'No open accounting period found for invoice date',
+      );
 
       const rate = Number(inv.exchangeRate);
       const journalLines: Array<{
@@ -653,6 +662,14 @@ export class ArInvoicesService {
         throw new ConflictException('Note is already posted');
       }
 
+      await tx.$executeRaw`
+        SELECT id
+        FROM accounting_configs
+        WHERE is_active = true
+        ORDER BY id ASC
+        FOR SHARE
+      `;
+
       const config = await tx.accountingConfig.findFirst({
         where: { isActive: true },
         orderBy: { createdAt: 'asc' },
@@ -661,17 +678,11 @@ export class ArInvoicesService {
         throw new UnprocessableEntityException('Missing arControlAccountId');
       }
 
-      const period = await tx.accountingPeriod.findFirst({
-        where: {
-          status: 'OPEN',
-          startDate: { lte: note.noteDate },
-          endDate: { gte: note.noteDate },
-          fiscalYear: { status: 'OPEN' },
-        },
-      });
-      if (!period) {
-        throw new UnprocessableEntityException('No open accounting period for note date');
-      }
+      const period = await lockAndValidateOpenPeriodByDate(
+        tx,
+        note.noteDate,
+        'No open accounting period for note date',
+      );
 
       const isCredit = note.noteType === ArNoteType.CREDIT_NOTE;
       const entryNumber = await this.generateSequenceNumber(

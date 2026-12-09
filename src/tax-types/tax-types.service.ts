@@ -5,6 +5,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import {
+  AccountType,
   ApBillStatus,
   JournalEntryStatus,
   Prisma,
@@ -41,6 +42,7 @@ interface LockedTaxTypeRow {
 
 interface LockedAccountRow {
   id: string;
+  account_type: AccountType;
   is_active: boolean;
   is_posting: boolean;
 }
@@ -393,7 +395,7 @@ export class TaxTypesService {
     accountId: string,
   ): Promise<void> {
     const rows = await tx.$queryRaw<LockedAccountRow[]>`
-      SELECT id, is_active, is_posting
+      SELECT id, account_type, is_active, is_posting
       FROM chart_of_accounts
       WHERE id = ${accountId}::uuid
       FOR SHARE
@@ -407,6 +409,15 @@ export class TaxTypesService {
     if (!account.is_active || !account.is_posting) {
       throw new UnprocessableEntityException(
         `Ledger account ${accountId} must be an active posting account`,
+      );
+    }
+    if (
+      account.account_type !== AccountType.ASSET &&
+      account.account_type !== AccountType.LIABILITY &&
+      account.account_type !== AccountType.EXPENSE
+    ) {
+      throw new UnprocessableEntityException(
+        `Ledger account ${accountId} must have account type ASSET, LIABILITY, or EXPENSE`,
       );
     }
   }

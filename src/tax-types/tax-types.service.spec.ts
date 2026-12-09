@@ -3,7 +3,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { Prisma, TaxScope } from '@prisma/client';
+import { AccountType, Prisma, TaxScope } from '@prisma/client';
 import { vi } from 'vitest';
 import { TaxTypesService } from './tax-types.service.js';
 
@@ -65,7 +65,12 @@ describe('TaxTypesService (unit)', () => {
   describe('createTaxType', () => {
     it('creates a PER_CHARGE_CODE tax type with valid active posting account and writes AuditLog', async () => {
       txMock.$queryRaw.mockResolvedValueOnce([
-        { id: accountId, is_active: true, is_posting: true },
+        {
+          id: accountId,
+          account_type: AccountType.ASSET,
+          is_active: true,
+          is_posting: true,
+        },
       ]);
 
       const res = await service.createTaxType(
@@ -138,7 +143,12 @@ describe('TaxTypesService (unit)', () => {
       ).rejects.toBeInstanceOf(UnprocessableEntityException);
 
       txMock.$queryRaw.mockResolvedValueOnce([
-        { id: accountId, is_active: false, is_posting: true },
+        {
+          id: accountId,
+          account_type: AccountType.ASSET,
+          is_active: false,
+          is_posting: true,
+        },
       ]);
       await expect(
         service.createTaxType(
@@ -153,7 +163,12 @@ describe('TaxTypesService (unit)', () => {
       ).rejects.toBeInstanceOf(UnprocessableEntityException);
 
       txMock.$queryRaw.mockResolvedValueOnce([
-        { id: accountId, is_active: true, is_posting: false },
+        {
+          id: accountId,
+          account_type: AccountType.ASSET,
+          is_active: true,
+          is_posting: false,
+        },
       ]);
       await expect(
         service.createTaxType(
@@ -166,6 +181,72 @@ describe('TaxTypesService (unit)', () => {
           actorId,
         ),
       ).rejects.toBeInstanceOf(UnprocessableEntityException);
+    });
+
+    it('accepts ASSET, LIABILITY, and EXPENSE ledger accounts and rejects REVENUE and EQUITY', async () => {
+      for (const accountType of [
+        AccountType.ASSET,
+        AccountType.LIABILITY,
+        AccountType.EXPENSE,
+      ]) {
+        txMock.$queryRaw.mockResolvedValueOnce([
+          {
+            id: accountId,
+            account_type: accountType,
+            is_active: true,
+            is_posting: true,
+          },
+        ]);
+        await expect(
+          service.createTaxType(
+            {
+              code: 'VAT5',
+              name: 'VAT',
+              percentage: '5',
+              ledgerAccountId: accountId,
+            },
+            actorId,
+          ),
+        ).resolves.toEqual(sampleTaxType);
+      }
+
+      for (const badType of [AccountType.REVENUE, AccountType.EQUITY]) {
+        txMock.$queryRaw.mockResolvedValueOnce([
+          {
+            id: accountId,
+            account_type: badType,
+            is_active: true,
+            is_posting: true,
+          },
+        ]);
+        await expect(
+          service.createTaxType(
+            {
+              code: 'VAT5',
+              name: 'VAT',
+              percentage: '5',
+              ledgerAccountId: accountId,
+            },
+            actorId,
+          ),
+        ).rejects.toBeInstanceOf(UnprocessableEntityException);
+      }
+    });
+
+    it('preserves optional omitted or null ledgerAccountId without querying chart_of_accounts', async () => {
+      txMock.taxType.create.mockResolvedValueOnce({
+        ...sampleTaxType,
+        ledgerAccountId: null,
+        ledgerAccount: null,
+      });
+
+      const res = await service.createTaxType(
+        { code: 'ZERO', name: 'Zero Tax', percentage: '0' },
+        actorId,
+      );
+
+      expect(res.ledgerAccountId).toBeNull();
+      expect(txMock.$queryRaw).not.toHaveBeenCalled();
     });
 
     it('maps P2002 duplicate code to 409 ConflictException', async () => {
@@ -209,7 +290,12 @@ describe('TaxTypesService (unit)', () => {
     it('locks ledger account FOR SHARE before tax_types FOR UPDATE and updates percentage', async () => {
       txMock.$queryRaw
         .mockResolvedValueOnce([
-          { id: accountId, is_active: true, is_posting: true },
+          {
+            id: accountId,
+            account_type: AccountType.LIABILITY,
+            is_active: true,
+            is_posting: true,
+          },
         ])
         .mockResolvedValueOnce([
           {

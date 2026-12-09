@@ -220,6 +220,37 @@ export class AccountingConfigService {
         throw new BadRequestException('All accounting control accounts must be configured');
       }
 
+      const changedProtectedFields: string[] = [];
+      if (nextBaseCurrencyId !== current.base_currency_id) {
+        changedProtectedFields.push('baseCurrencyId');
+      }
+      if (nextArControlAccountId !== current.ar_control_account_id) {
+        changedProtectedFields.push('arControlAccountId');
+      }
+      if (nextApControlAccountId !== current.ap_control_account_id) {
+        changedProtectedFields.push('apControlAccountId');
+      }
+      if (nextFxGainLossAccountId !== current.fx_gain_loss_account_id) {
+        changedProtectedFields.push('fxGainLossAccountId');
+      }
+      if (nextRetainedEarningsAccountId !== current.retained_earnings_account_id) {
+        changedProtectedFields.push('retainedEarningsAccountId');
+      }
+
+      if (changedProtectedFields.length > 0) {
+        const postedJournals = await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT id
+          FROM journal_entries
+          WHERE status IN ('POSTED'::"JournalEntryStatus", 'REVERSED'::"JournalEntryStatus")
+          LIMIT 1
+        `;
+        if (postedJournals.length > 0) {
+          throw new ConflictException(
+            `Cannot modify critical accounting configuration (${changedProtectedFields.join(', ')}) after accounting transactions have been posted`,
+          );
+        }
+      }
+
       await this.validateControlAccounts(tx, {
         arControlAccountId: nextArControlAccountId,
         apControlAccountId: nextApControlAccountId,

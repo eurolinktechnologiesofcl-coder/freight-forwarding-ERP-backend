@@ -218,5 +218,112 @@ describe('AccountingConfigService', () => {
         NotFoundException,
       );
     });
+
+    it('allows changing critical fields when no posted journal entries exist', async () => {
+      const altCurrencyId = '88888888-8888-4888-8888-888888888888';
+      const altArId = '99999999-9999-4999-8999-999999999999';
+      txMock.$queryRaw
+        .mockResolvedValueOnce([
+          {
+            id: configId,
+            base_currency_id: baseCurrencyId,
+            fiscal_year_start_month: 1,
+            ar_control_account_id: arId,
+            ap_control_account_id: apId,
+            fx_gain_loss_account_id: fxId,
+            retained_earnings_account_id: reId,
+          },
+        ])
+        .mockResolvedValueOnce([]) // no posted or reversed journal entries
+        .mockResolvedValueOnce([
+          { id: altArId, account_code: '1101', name: 'AR Alt', account_type: AccountType.ASSET, is_posting: true, is_active: true },
+          ...validAccounts.slice(1),
+        ])
+        .mockResolvedValueOnce([{ id: altCurrencyId, code: 'KWD', is_active: true, is_base: true }]);
+      txMock.accountingConfig.update.mockResolvedValue({
+        id: configId,
+        baseCurrencyId: altCurrencyId,
+        fiscalYearStartMonth: 1,
+        arControlAccountId: altArId,
+        apControlAccountId: apId,
+        fxGainLossAccountId: fxId,
+        retainedEarningsAccountId: reId,
+      });
+
+      const updated = await service.updateConfig(
+        { baseCurrencyId: altCurrencyId, arControlAccountId: altArId },
+        actorId,
+      );
+      expect(updated.baseCurrencyId).toBe(altCurrencyId);
+      expect(updated.arControlAccountId).toBe(altArId);
+    });
+
+    it.each([
+      ['baseCurrencyId', { baseCurrencyId: '88888888-8888-4888-8888-888888888888' }],
+      ['arControlAccountId', { arControlAccountId: '88888888-8888-4888-8888-888888888888' }],
+      ['apControlAccountId', { apControlAccountId: '88888888-8888-4888-8888-888888888888' }],
+      ['fxGainLossAccountId', { fxGainLossAccountId: '88888888-8888-4888-8888-888888888888' }],
+      ['retainedEarningsAccountId', { retainedEarningsAccountId: '88888888-8888-4888-8888-888888888888' }],
+    ])('rejects changing %s after posted/reversed journal entries exist', async (fieldName, dto) => {
+      txMock.$queryRaw
+        .mockResolvedValueOnce([
+          {
+            id: configId,
+            base_currency_id: baseCurrencyId,
+            fiscal_year_start_month: 1,
+            ar_control_account_id: arId,
+            ap_control_account_id: apId,
+            fx_gain_loss_account_id: fxId,
+            retained_earnings_account_id: reId,
+          },
+        ])
+        .mockResolvedValueOnce([{ id: 'je-posted-1' }]);
+
+      await expect(service.updateConfig(dto, actorId)).rejects.toThrow(ConflictException);
+      expect(txMock.accountingConfig.update).not.toHaveBeenCalled();
+      expect(txMock.auditLog.create).not.toHaveBeenCalled();
+    });
+
+    it('allows submitting unchanged critical fields and changing fiscalYearStartMonth even when posted journals exist', async () => {
+      txMock.$queryRaw
+        .mockResolvedValueOnce([
+          {
+            id: configId,
+            base_currency_id: baseCurrencyId,
+            fiscal_year_start_month: 1,
+            ar_control_account_id: arId,
+            ap_control_account_id: apId,
+            fx_gain_loss_account_id: fxId,
+            retained_earnings_account_id: reId,
+          },
+        ])
+        .mockResolvedValueOnce(validAccounts)
+        .mockResolvedValueOnce(validBaseCurrencyRow);
+      txMock.accountingConfig.update.mockResolvedValue({
+        id: configId,
+        baseCurrencyId,
+        fiscalYearStartMonth: 7,
+        arControlAccountId: arId,
+        apControlAccountId: apId,
+        fxGainLossAccountId: fxId,
+        retainedEarningsAccountId: reId,
+      });
+
+      const updated = await service.updateConfig(
+        {
+          baseCurrencyId,
+          arControlAccountId: arId,
+          apControlAccountId: apId,
+          fxGainLossAccountId: fxId,
+          retainedEarningsAccountId: reId,
+          fiscalYearStartMonth: 7,
+        },
+        actorId,
+      );
+
+      expect(updated.fiscalYearStartMonth).toBe(7);
+      // Only 3 $queryRaw calls: config FOR UPDATE, chart_of_accounts FOR SHARE, currencies FOR SHARE (no journal_entries query needed)
+      expect(txMock.$queryRaw).toHaveBeenCalledTimes(3);
+    });
   });
 });
