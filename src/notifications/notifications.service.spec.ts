@@ -156,6 +156,49 @@ describe('NotificationsService', () => {
     );
   });
 
+  it('includes milestone details in fallback email when no DB template exists', async () => {
+    prismaMock.notificationTemplate.findFirst.mockResolvedValueOnce(null);
+    prismaMock.customerNotification.create.mockResolvedValueOnce({
+      id: notifId,
+      deliveryStatus: 'QUEUED',
+      recipientEmail: 'ali@acme.com',
+    });
+
+    await service.enqueueForJobEvent({
+      jobId,
+      eventType: 'MILESTONE_UPDATED',
+      idempotencyKey: 'job:1:ms:fallback-1',
+      variables: {
+        milestoneCode: 'GATE_IN',
+        milestoneName: 'Gate-In',
+        sequenceNo: 10,
+        milestoneStatus: 'PENDING',
+        location: 'indan port',
+        expectedAt: '2026-12-10T08:36:00.000Z',
+        actualAt: '2026-12-09T08:36:00.000Z',
+        remarks: 'Container arrived at gate',
+      },
+      actorId,
+    });
+
+    expect(prismaMock.customerNotification.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          subjectSnapshot: 'Shipment Update (JOB-202612-00001) - Gate-In (PENDING)',
+          payloadSnapshot: expect.objectContaining({
+            body: expect.stringContaining('- Milestone: Gate-In (GATE_IN)'),
+          }),
+        }),
+      }),
+    );
+    const callArg = prismaMock.customerNotification.create.mock.calls[0][0];
+    expect(callArg.data.payloadSnapshot.body).toContain('- Status: PENDING');
+    expect(callArg.data.payloadSnapshot.body).toContain('- Location / Port: indan port');
+    expect(callArg.data.payloadSnapshot.body).toContain('- Expected Date & Time: 2026-12-10 08:36 UTC');
+    expect(callArg.data.payloadSnapshot.body).toContain('- Actual Date & Time: 2026-12-09 08:36 UTC');
+    expect(callArg.data.payloadSnapshot.body).toContain('- Remarks: Container arrived at gate');
+  });
+
   it('records SKIPPED_NO_RECIPIENT when customer has no email without failing', async () => {
     prismaMock.job.findUnique.mockResolvedValueOnce({
       id: jobId,

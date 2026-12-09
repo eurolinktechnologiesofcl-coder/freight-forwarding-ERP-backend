@@ -286,14 +286,12 @@ export class NotificationsService {
       ...(input.variables ?? {}),
     };
 
-    const subjectTemplate =
-      template?.subjectTemplate ?? `Shipment Update ({{jobNo}}) - {{eventType}}`;
-    const bodyTemplate =
-      template?.bodyTemplate ??
-      `Dear {{contactPerson}}, shipment {{jobNo}} has a new update: {{eventType}}.`;
-
-    const subjectSnapshot = renderTemplateString(subjectTemplate, variables).slice(0, 500);
-    const renderedBody = renderTemplateString(bodyTemplate, variables);
+    const subjectSnapshot = template
+      ? renderTemplateString(template.subjectTemplate, variables).slice(0, 500)
+      : this.buildFallbackSubject(input.eventType, variables).slice(0, 500);
+    const renderedBody = template
+      ? renderTemplateString(template.bodyTemplate, variables)
+      : this.buildFallbackBody(input.eventType, variables);
 
     const rawEmail = job.customer.email?.trim() ?? null;
     const hasValidEmail = isValidEmailAddress(rawEmail);
@@ -678,6 +676,81 @@ export class NotificationsService {
         this.logger.error(`Queued notification listener failed: ${msg}`);
       }
     }
+  }
+
+  private buildFallbackSubject(
+    eventType: CustomerNotificationEventType,
+    variables: Record<string, string | number | boolean | null | undefined>,
+  ): string {
+    const jobNo = String(variables.jobNo ?? '');
+    if (eventType === 'MILESTONE_UPDATED') {
+      const milestoneName = String(variables.milestoneName ?? variables.milestoneCode ?? '').trim();
+      const milestoneStatus = String(variables.milestoneStatus ?? '').trim();
+      if (milestoneName && milestoneStatus) {
+        return `Shipment Update (${jobNo}) - ${milestoneName} (${milestoneStatus})`;
+      }
+      if (milestoneName) {
+        return `Shipment Update (${jobNo}) - ${milestoneName}`;
+      }
+    }
+    return `Shipment Update (${jobNo}) - ${eventType}`;
+  }
+
+  private buildFallbackBody(
+    eventType: CustomerNotificationEventType,
+    variables: Record<string, string | number | boolean | null | undefined>,
+  ): string {
+    const contactPerson = String(variables.contactPerson ?? 'Customer');
+    const jobNo = String(variables.jobNo ?? '');
+
+    if (eventType === 'MILESTONE_UPDATED') {
+      const milestoneName = String(variables.milestoneName ?? '').trim();
+      const milestoneCode = String(variables.milestoneCode ?? '').trim();
+      const milestoneLabel =
+        milestoneName && milestoneCode
+          ? `${milestoneName} (${milestoneCode})`
+          : milestoneName || milestoneCode;
+      const milestoneStatus = String(variables.milestoneStatus ?? '').trim();
+      const sequenceNo = variables.sequenceNo;
+      const location = String(variables.location ?? '').trim();
+      const expectedAt = this.formatFallbackDate(variables.expectedAt);
+      const actualAt = this.formatFallbackDate(variables.actualAt);
+      const remarks = String(variables.remarks ?? '').trim();
+
+      const details: string[] = [];
+      if (milestoneLabel) details.push(`- Milestone: ${milestoneLabel}`);
+      if (milestoneStatus) details.push(`- Status: ${milestoneStatus}`);
+      if (sequenceNo !== undefined && sequenceNo !== null && String(sequenceNo).trim() !== '') {
+        details.push(`- Sequence: ${sequenceNo}`);
+      }
+      if (location) details.push(`- Location / Port: ${location}`);
+      if (expectedAt) details.push(`- Expected Date & Time: ${expectedAt}`);
+      if (actualAt) details.push(`- Actual Date & Time: ${actualAt}`);
+      if (remarks) details.push(`- Remarks: ${remarks}`);
+
+      if (details.length > 0) {
+        return [
+          `Dear ${contactPerson},`,
+          '',
+          `Shipment ${jobNo} has a milestone update:`,
+          '',
+          ...details,
+        ].join('\n');
+      }
+    }
+
+    return `Dear ${contactPerson}, shipment ${jobNo} has a new update: ${eventType}.`;
+  }
+
+  private formatFallbackDate(value: string | number | boolean | null | undefined): string {
+    if (typeof value !== 'string' || !value.trim()) {
+      return '';
+    }
+    const parsed = new Date(value);
+    if (Number.isNaN(parsed.getTime())) {
+      return value.trim();
+    }
+    return `${parsed.toISOString().replace('T', ' ').slice(0, 16)} UTC`;
   }
 
   private parsePositiveInt(raw: string | undefined, fallback: number): number {
