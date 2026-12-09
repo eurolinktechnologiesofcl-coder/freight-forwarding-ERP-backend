@@ -12,6 +12,7 @@ import { DatabaseModule } from '../database/database.module.js';
 import { PrismaService } from '../database/prisma.service.js';
 import { ApBillsController } from './ap-bills.controller.js';
 import { ApBillsService } from './ap-bills.service.js';
+import { ApMatchingService } from './ap-matching.service.js';
 
 describe('ApBills RBAC & Validation Integration', () => {
   const userId = '11111111-1111-4111-8111-111111111111';
@@ -54,6 +55,17 @@ describe('ApBills RBAC & Validation Integration', () => {
       deleteLine: vi.fn().mockResolvedValue({ id: billId, status: 'DRAFT' }),
       submitDraft: vi.fn().mockResolvedValue({ id: 'req-1', status: 'PENDING' }),
       postBill: vi.fn().mockResolvedValue({ id: billId, status: 'POSTED' }),
+      previewFxRate: vi.fn().mockResolvedValue({
+        currencyId,
+        currencyCode: 'INR',
+        baseCurrencyId: currencyId,
+        baseCurrencyCode: 'KWD',
+        invoiceDate: '2026-01-10',
+        rate: '0.003600',
+        fxRateSource: 'EXCHANGE_RATE_MASTER',
+        rateAvailable: true,
+        canOverrideFx: false,
+      }),
     };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
@@ -76,6 +88,7 @@ describe('ApBills RBAC & Validation Integration', () => {
       controllers: [ApBillsController],
       providers: [
         { provide: ApBillsService, useValue: serviceMock },
+        { provide: ApMatchingService, useValue: {} },
         { provide: APP_GUARD, useClass: JwtAuthGuard },
         { provide: APP_GUARD, useClass: PermissionsGuard },
       ],

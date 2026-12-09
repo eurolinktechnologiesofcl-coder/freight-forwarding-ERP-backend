@@ -1,5 +1,6 @@
 import {
   ConflictException,
+  ForbiddenException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { AccountType, JobClosureStatus, Prisma } from '@prisma/client';
@@ -7,6 +8,7 @@ import { vi } from 'vitest';
 import { ApprovalWorkflowPolicyService } from '../approvals/approval-workflow-policy.service.js';
 import { ApprovalsService } from '../approvals/approvals.service.js';
 import { PrismaService } from '../database/prisma.service.js';
+import type { ExchangeRatesService } from '../exchange-rates/exchange-rates.service.js';
 import { JournalsService } from '../journals/journals.service.js';
 import { ApBillsService } from './ap-bills.service.js';
 
@@ -775,5 +777,268 @@ describe('ApBillsService (Unit)', () => {
     const updatedLineData = lineUpdateMock.mock.calls[0][0].data;
     expect(new Prisma.Decimal(updatedLineData.taxAmount).toFixed(2)).toBe('5.00');
     expect(new Prisma.Decimal(updatedLineData.taxBase).toFixed(2)).toBe('20.00');
+  });
+
+  describe('Automatic FX Rate Lookup & Controlled Finance Override', () => {
+    const fxBillId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const kwdId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const inrId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
+    function makeFxTx(opts: { hasOverridePerm?: boolean; txDecimalPlaces?: number; baseDecimalPlaces?: number }) {
+      const createMock = vi.fn().mockImplementation(async ({ data }) => ({
+        id: fxBillId,
+        ...data,
+      }));
+      const auditCreateMock = vi.fn().mockResolvedValue({});
+      const tx = {
+        $queryRaw: vi.fn().mockImplementation(async (strings: TemplateStringsArray) => {
+          const sql = strings.join(' ');
+          if (sql.includes('FROM accounting_configs')) {
+            return [{ id: 'cfg-1', base_currency_id: kwdId, ap_control_account_id: 'ap-1', fx_gain_loss_account_id: 'fx-1' }];
+          }
+          if (sql.includes('FROM currencies')) {
+            return [
+              { id: inrId, code: 'INR', is_active: true, decimal_places: opts.txDecimalPlaces ?? 2 },
+              { id: kwdId, code: 'KWD', is_active: true, decimal_places: opts.baseDecimalPlaces ?? 3 },
+            ];
+          }
+          if (sql.includes('FROM vendors')) {
+            return [{ id: vendorId, is_active: true }];
+          }
+          if (sql.includes('FROM chart_of_accounts')) {
+            return [{ id: expenseAccountId, account_type: 'EXPENSE', is_posting: true, is_active: true }];
+          }
+          return [];
+        }),
+        userRole: {
+          findFirst: vi.fn().mockResolvedValue(opts.hasOverridePerm ? { id: 'ur-1' } : null),
+        },
+        apBill: {
+          findFirst: vi.fn().mockResolvedValue(null),
+          create: createMock,
+        },
+        auditLog: {
+          create: auditCreateMock,
+        },
+      };
+      return { tx, createMock, auditCreateMock };
+    }
+
+    function makeFxService(tx: unknown, findEffectiveRateInTx: ReturnType<typeof vi.fn>) {
+      const prisma = {
+        $transaction: vi.fn(async (cb: (client: unknown) => Promise<unknown>) => cb(tx)),
+      } as unknown as PrismaService;
+      const exchangeRatesService = {
+        findEffectiveRateInTx,
+      } as unknown as ExchangeRatesService;
+      return new ApBillsService(
+        prisma,
+        {} as ApprovalsService,
+        {} as JournalsService,
+        {} as ApprovalWorkflowPolicyService,
+        exchangeRatesService,
+      );
+    }
+
+    it('auto-fetches INR->KWD rate by invoiceDate and computes INR 10,000 * 0.0036 = 36 KWD', async () => {
+      const { tx, createMock } = makeFxTx({ hasOverridePerm: false });
+      const findRate = vi.fn().mockResolvedValue({
+        id: 'rate-1',
+        rate: new Prisma.Decimal('0.003600'),
+        effectiveFrom: new Date('2026-12-01T00:00:00.000Z'),
+        effectiveTo: null,
+      });
+
+      await makeFxService(tx, findRate).createDraft(
+        {
+          vendorId,
+          vendorInvoiceNumber: 'VINV-INR-1',
+          invoiceDate: '2026-12-09',
+          currencyId: inrId,
+          lines: [
+            {
+              expenseAccountId,
+              description: 'Origin handling',
+              quantity: '1',
+              unitPrice: '10000',
+            },
+          ],
+        },
+        actorId,
+      );
+
+      expect(findRate).toHaveBeenCalledWith(tx, {
+        fromCurrencyId: inrId,
+        toCurrencyId: kwdId,
+        asOf: new Date('2026-12-09T00:00:00.000Z'),
+      });
+      const createdData = createMock.mock.calls[0][0].data;
+      expect(new Prisma.Decimal(createdData.exchangeRate).toFixed(6)).toBe('0.003600');
+      expect(createdData.fxRateSource).toBe('EXCHANGE_RATE_MASTER');
+      expect(new Prisma.Decimal(createdData.totalAmount).toFixed(2)).toBe('10000.00');
+      expect(new Prisma.Decimal(createdData.totalBase).toFixed(3)).toBe('36.000');
+    });
+
+    it('rejects foreign-currency bill when no effective exchange rate exists (never defaults to 1)', async () => {
+      const { tx } = makeFxTx({ hasOverridePerm: false });
+      const findRate = vi.fn().mockResolvedValue(null);
+
+      await expect(
+        makeFxService(tx, findRate).createDraft(
+          {
+            vendorId,
+            vendorInvoiceNumber: 'VINV-INR-MISSING',
+            invoiceDate: '2026-12-09',
+            currencyId: inrId,
+            lines: [
+              {
+                expenseAccountId,
+                description: 'Origin handling',
+                quantity: '1',
+                unitPrice: '10000',
+              },
+            ],
+          },
+          actorId,
+        ),
+      ).rejects.toThrow(UnprocessableEntityException);
+    });
+
+    it('rejects FX override from user without ap_bills.override_fx permission', async () => {
+      const { tx } = makeFxTx({ hasOverridePerm: false });
+      const findRate = vi.fn().mockResolvedValue({
+        id: 'rate-1',
+        rate: new Prisma.Decimal('0.003600'),
+        effectiveFrom: new Date('2026-12-01T00:00:00.000Z'),
+        effectiveTo: null,
+      });
+
+      await expect(
+        makeFxService(tx, findRate).createDraft(
+          {
+            vendorId,
+            vendorInvoiceNumber: 'VINV-UNAUTH-OVR',
+            invoiceDate: '2026-12-09',
+            currencyId: inrId,
+            exchangeRate: '0.004000',
+            fxOverrideReason: 'Trying to override without permission',
+            lines: [
+              {
+                expenseAccountId,
+                description: 'Origin handling',
+                quantity: '1',
+                unitPrice: '10000',
+              },
+            ],
+          },
+          actorId,
+        ),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('rejects FX override when fxOverrideReason is missing even with ap_bills.override_fx', async () => {
+      const { tx } = makeFxTx({ hasOverridePerm: true });
+      const findRate = vi.fn().mockResolvedValue({
+        id: 'rate-1',
+        rate: new Prisma.Decimal('0.003600'),
+        effectiveFrom: new Date('2026-12-01T00:00:00.000Z'),
+        effectiveTo: null,
+      });
+
+      await expect(
+        makeFxService(tx, findRate).createDraft(
+          {
+            vendorId,
+            vendorInvoiceNumber: 'VINV-NOREASON',
+            invoiceDate: '2026-12-09',
+            currencyId: inrId,
+            exchangeRate: '0.004000',
+            lines: [
+              {
+                expenseAccountId,
+                description: 'Origin handling',
+                quantity: '1',
+                unitPrice: '10000',
+              },
+            ],
+          },
+          actorId,
+        ),
+      ).rejects.toThrow(UnprocessableEntityException);
+    });
+
+    it('allows authorized Finance user to override with reason and writes AP_BILL_FX_OVERRIDDEN audit log', async () => {
+      const { tx, createMock, auditCreateMock } = makeFxTx({ hasOverridePerm: true });
+      const findRate = vi.fn().mockResolvedValue({
+        id: 'rate-1',
+        rate: new Prisma.Decimal('0.003600'),
+        effectiveFrom: new Date('2026-12-01T00:00:00.000Z'),
+        effectiveTo: null,
+      });
+
+      await makeFxService(tx, findRate).createDraft(
+        {
+          vendorId,
+          vendorInvoiceNumber: 'VINV-AUTH-OVR',
+          invoiceDate: '2026-12-09',
+          currencyId: inrId,
+          exchangeRate: '0.004000',
+          fxOverrideReason: 'Vendor agreed spot contract rate',
+          lines: [
+            {
+              expenseAccountId,
+              description: 'Origin handling',
+              quantity: '1',
+              unitPrice: '10000',
+            },
+          ],
+        },
+        actorId,
+      );
+
+      const createdData = createMock.mock.calls[0][0].data;
+      expect(createdData.fxRateSource).toBe('MANUAL_OVERRIDE');
+      expect(new Prisma.Decimal(createdData.fxOriginalMasterRate).toFixed(6)).toBe('0.003600');
+      expect(new Prisma.Decimal(createdData.exchangeRate).toFixed(6)).toBe('0.004000');
+      expect(createdData.fxOverrideReason).toBe('Vendor agreed spot contract rate');
+      expect(createdData.fxOverriddenById).toBe(actorId);
+      expect(new Prisma.Decimal(createdData.totalBase).toFixed(3)).toBe('40.000');
+
+      const overrideAudit = auditCreateMock.mock.calls.find(
+        (c) => c[0]?.data?.action === 'AP_BILL_FX_OVERRIDDEN',
+      );
+      expect(overrideAudit).toBeDefined();
+      const parsedDesc = JSON.parse(overrideAudit![0].data.description);
+      expect(parsedDesc.originalMasterRate).toBe('0.003600');
+      expect(parsedDesc.overriddenRate).toBe('0.004000');
+      expect(parsedDesc.reason).toBe('Vendor agreed spot contract rate');
+    });
+
+    it('prevents overriding same-currency KWD rate', async () => {
+      const { tx } = makeFxTx({ hasOverridePerm: true });
+      const findRate = vi.fn();
+
+      await expect(
+        makeFxService(tx, findRate).createDraft(
+          {
+            vendorId,
+            vendorInvoiceNumber: 'VINV-KWD-OVR',
+            invoiceDate: '2026-12-09',
+            currencyId: kwdId,
+            exchangeRate: '1.05',
+            fxOverrideReason: 'Not allowed',
+            lines: [
+              {
+                expenseAccountId,
+                description: 'Local charge',
+                quantity: '1',
+                unitPrice: '100',
+              },
+            ],
+          },
+          actorId,
+        ),
+      ).rejects.toThrow(UnprocessableEntityException);
+    });
   });
 });

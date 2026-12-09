@@ -195,6 +195,29 @@ export class ExchangeRatesService {
     return rate;
   }
 
+  async findEffectiveRateInTx(
+    tx: Prisma.TransactionClient,
+    params: {
+      fromCurrencyId: string;
+      toCurrencyId: string;
+      asOf: Date;
+    },
+  ) {
+    if (params.fromCurrencyId === params.toCurrencyId) {
+      return null;
+    }
+    return tx.exchangeRate.findFirst({
+      where: {
+        fromCurrencyId: params.fromCurrencyId,
+        toCurrencyId: params.toCurrencyId,
+        effectiveFrom: { lte: params.asOf },
+        OR: [{ effectiveTo: null }, { effectiveTo: { gt: params.asOf } }],
+      },
+      select: EXCHANGE_RATE_SELECT,
+      orderBy: [{ effectiveFrom: 'desc' }, { id: 'asc' }],
+    });
+  }
+
   async getExchangeRateById(id: string) {
     const rate = await this.prisma.exchangeRate.findUnique({
       where: { id },

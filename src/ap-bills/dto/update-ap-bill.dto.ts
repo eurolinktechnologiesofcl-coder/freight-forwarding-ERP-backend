@@ -40,6 +40,14 @@ export class UpdateApBillDto {
   exchangeRate?: string;
 
   @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
+  @MaxLength(500)
+  fxOverrideReason?: string;
+
+  @IsOptional()
   @IsUUID()
   jobId?: string | null;
 

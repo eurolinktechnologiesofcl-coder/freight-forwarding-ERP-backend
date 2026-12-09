@@ -2623,6 +2623,11 @@ model ApBill {
   currencyId             String            @map("currency_id") @db.Uuid
   baseCurrencyId         String            @map("base_currency_id") @db.Uuid
   exchangeRate           Decimal           @map("exchange_rate") @db.Decimal(18, 6)
+  fxRateSource           String?           @map("fx_rate_source") @db.VarChar(30)
+  fxOriginalMasterRate   Decimal?          @map("fx_original_master_rate") @db.Decimal(18, 6)
+  fxOverrideReason       String?           @map("fx_override_reason") @db.VarChar(500)
+  fxOverriddenById       String?           @map("fx_overridden_by_id") @db.Uuid
+  fxOverriddenAt         DateTime?         @map("fx_overridden_at")
   jobId                  String?           @map("job_id") @db.Uuid
   subtotalAmount         Decimal           @map("subtotal_amount") @db.Decimal(20, 6)
   taxAmount              Decimal           @default(0) @map("tax_amount") @db.Decimal(20, 6)

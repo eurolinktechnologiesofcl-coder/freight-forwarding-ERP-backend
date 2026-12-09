@@ -25,6 +25,7 @@ import {
   OverrideApMatchDto,
   UpdateApToleranceDto,
 } from './dto/ap-matching.dto.js';
+import { ApBillFxRateQueryDto } from './dto/ap-bill-fx-rate-query.dto.js';
 import { CreateApBillDto } from './dto/create-ap-bill.dto.js';
 import { ListApBillsDto } from './dto/list-ap-bills.dto.js';
 import { PostApBillDto } from './dto/post-ap-bill.dto.js';
@@ -65,6 +66,15 @@ export class ApBillsController {
   @RequirePermissions('ap_bills.read')
   listBills(@Query() query: ListApBillsDto) {
     return this.apBillsService.listBills(query);
+  }
+
+  @Get('fx-rate')
+  @RequirePermissions('ap_bills.read')
+  previewFxRate(
+    @Query() query: ApBillFxRateQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.apBillsService.previewFxRate(query, user.id);
   }
 
   @Get(':id')

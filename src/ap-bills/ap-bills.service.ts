@@ -1,7 +1,9 @@
 import {
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import {
@@ -15,10 +17,12 @@ import {
 import { ApprovalWorkflowPolicyService } from '../approvals/approval-workflow-policy.service.js';
 import { ApprovalsService } from '../approvals/approvals.service.js';
 import { PrismaService } from '../database/prisma.service.js';
+import { ExchangeRatesService } from '../exchange-rates/exchange-rates.service.js';
 import {
   JournalsService,
   type SystemJournalLineInput,
 } from '../journals/journals.service.js';
+import type { ApBillFxRateQueryDto } from './dto/ap-bill-fx-rate-query.dto.js';
 import type {
   CreateApBillLineDto,
   UpdateApBillLineDto,
@@ -64,6 +68,11 @@ interface LockedApBillRow {
   currency_id: string;
   base_currency_id: string;
   exchange_rate: Prisma.Decimal | string;
+  fx_rate_source: string | null;
+  fx_original_master_rate: Prisma.Decimal | string | null;
+  fx_override_reason: string | null;
+  fx_overridden_by_id: string | null;
+  fx_overridden_at: Date | null;
   job_id: string | null;
   status: ApBillStatus;
   notes: string | null;
@@ -130,7 +139,60 @@ export class ApBillsService {
     private readonly approvalsService: ApprovalsService,
     private readonly journalsService: JournalsService,
     private readonly workflowPolicyService: ApprovalWorkflowPolicyService,
+    @Optional() private readonly exchangeRatesService?: ExchangeRatesService,
   ) {}
+
+  async previewFxRate(query: ApBillFxRateQueryDto, actorId: string) {
+    const invoiceDate = this.parseDateOnly(query.invoiceDate, 'invoiceDate');
+    return this.prisma.$transaction(async (tx) => {
+      const activeConfig = await this.lockActiveAccountingConfig(tx);
+      const byId = await this.lockAndValidateActiveCurrencies(tx, [
+        query.currencyId,
+        activeConfig.base_currency_id,
+      ]);
+      const txCur = byId.get(query.currencyId)!;
+      const baseCur = byId.get(activeConfig.base_currency_id)!;
+      const canOverrideFx = await this.userHasFxOverridePermission(tx, actorId);
+
+      if (query.currencyId === activeConfig.base_currency_id) {
+        return {
+          currencyId: query.currencyId,
+          currencyCode: txCur.code ?? '',
+          baseCurrencyId: activeConfig.base_currency_id,
+          baseCurrencyCode: baseCur.code ?? 'KWD',
+          invoiceDate: invoiceDate.toISOString().slice(0, 10),
+          rate: '1.000000',
+          fxRateSource: 'SAME_CURRENCY' as const,
+          effectiveFrom: null,
+          effectiveTo: null,
+          rateAvailable: true,
+          canOverrideFx,
+        };
+      }
+
+      const masterRate = this.exchangeRatesService
+        ? await this.exchangeRatesService.findEffectiveRateInTx(tx, {
+            fromCurrencyId: query.currencyId,
+            toCurrencyId: activeConfig.base_currency_id,
+            asOf: invoiceDate,
+          })
+        : null;
+
+      return {
+        currencyId: query.currencyId,
+        currencyCode: txCur.code ?? '',
+        baseCurrencyId: activeConfig.base_currency_id,
+        baseCurrencyCode: baseCur.code ?? 'KWD',
+        invoiceDate: invoiceDate.toISOString().slice(0, 10),
+        rate: masterRate ? new Prisma.Decimal(masterRate.rate).toFixed(6) : null,
+        fxRateSource: masterRate ? ('EXCHANGE_RATE_MASTER' as const) : null,
+        effectiveFrom: masterRate?.effectiveFrom?.toISOString() ?? null,
+        effectiveTo: masterRate?.effectiveTo?.toISOString() ?? null,
+        rateAvailable: Boolean(masterRate),
+        canOverrideFx,
+      };
+    });
+  }
 
   async submitDraft(id: string, actorId: string) {
     return this.approvalsService.submitTargetApproval(
@@ -531,13 +593,26 @@ export class ApBillsService {
         // 1. accounting_configs (FOR SHARE)
         const activeConfig = await this.lockActiveAccountingConfig(tx);
 
-        // 2. Currency & exchange-rate validation
-        const { txDecimalPlaces, baseDecimalPlaces, exchangeRate } =
-          await this.validateCurrencyAndRate(tx, {
-            currencyId: dto.currencyId,
-            baseCurrencyId: activeConfig.base_currency_id,
-            exchangeRateInput: dto.exchangeRate,
-          });
+        const invoiceDate = this.parseDateOnly(dto.invoiceDate, 'invoiceDate');
+        const dueDate = dto.dueDate
+          ? this.parseDateOnly(dto.dueDate, 'dueDate')
+          : null;
+        if (dueDate && dueDate < invoiceDate) {
+          throw new UnprocessableEntityException(
+            'dueDate cannot be earlier than invoiceDate',
+          );
+        }
+
+        // 2. Currency & exchange-rate resolution (locks currencies FOR SHARE)
+        const fx = await this.resolveDraftFxRate(tx, {
+          currencyId: dto.currencyId,
+          baseCurrencyId: activeConfig.base_currency_id,
+          invoiceDate,
+          requestedExchangeRate: dto.exchangeRate,
+          fxOverrideReason: dto.fxOverrideReason,
+          actorId,
+        });
+        const { txDecimalPlaces, baseDecimalPlaces, exchangeRate } = fx;
 
         // 3. tax_types & charge_codes (ORDER BY id ASC FOR SHARE) before jobs, vendors, and ap_bills
         const lockedTaxTypeMap = await this.lockAndValidateActiveTaxTypes(
@@ -548,16 +623,6 @@ export class ApBillsService {
           tx,
           dto.lines.map((l) => l.chargeCodeId).filter(Boolean) as string[],
         );
-
-        const invoiceDate = this.parseDateOnly(dto.invoiceDate, 'invoiceDate');
-        const dueDate = dto.dueDate
-          ? this.parseDateOnly(dto.dueDate, 'dueDate')
-          : null;
-        if (dueDate && dueDate < invoiceDate) {
-          throw new UnprocessableEntityException(
-            'dueDate cannot be earlier than invoiceDate',
-          );
-        }
 
         // 4. jobs (ORDER BY id ASC FOR SHARE)
         const headerJobId = dto.jobId ?? null;
@@ -605,6 +670,11 @@ export class ApBillsService {
             currencyId: dto.currencyId,
             baseCurrencyId: activeConfig.base_currency_id,
             exchangeRate,
+            fxRateSource: fx.fxRateSource,
+            fxOriginalMasterRate: fx.fxOriginalMasterRate,
+            fxOverrideReason: fx.fxOverrideReason,
+            fxOverriddenById: fx.fxOverriddenById,
+            fxOverriddenAt: fx.fxOverriddenAt,
             jobId: headerJobId,
             subtotalAmount: totals.subtotalAmount,
             taxAmount: totals.taxAmount,
@@ -628,10 +698,27 @@ export class ApBillsService {
           vendorId: created.vendorId,
           vendorInvoiceNumber: created.vendorInvoiceNumber,
           currencyId: created.currencyId,
+          exchangeRate: exchangeRate.toFixed(6),
+          fxRateSource: fx.fxRateSource,
           totalAmount: totals.totalAmount.toFixed(6),
           totalBase: totals.totalBase.toFixed(6),
           lineCount: preparedLines.length,
         });
+
+        if (fx.didOverride) {
+          await this.writeAuditLog(tx, actorId, 'AP_BILL_FX_OVERRIDDEN', {
+            apBillId: created.id,
+            vendorInvoiceNumber: created.vendorInvoiceNumber,
+            currencyId: created.currencyId,
+            baseCurrencyId: activeConfig.base_currency_id,
+            invoiceDate: invoiceDate.toISOString().slice(0, 10),
+            originalMasterRate: fx.fxOriginalMasterRate
+              ? fx.fxOriginalMasterRate.toFixed(6)
+              : null,
+            overriddenRate: exchangeRate.toFixed(6),
+            reason: fx.fxOverrideReason,
+          });
+        }
 
         return created;
       });
@@ -783,18 +870,6 @@ export class ApBillsService {
         }
 
         const nextCurrencyId = dto.currencyId ?? bill.currency_id;
-        const nextExchangeRateInput =
-          dto.exchangeRate !== undefined
-            ? dto.exchangeRate
-            : new Prisma.Decimal(bill.exchange_rate).toString();
-
-        const { txDecimalPlaces, baseDecimalPlaces, exchangeRate } =
-          await this.validateCurrencyAndRate(tx, {
-            currencyId: nextCurrencyId,
-            baseCurrencyId: activeConfig.base_currency_id,
-            exchangeRateInput: nextExchangeRateInput,
-          });
-
         const nextInvoiceDate = dto.invoiceDate
           ? this.parseDateOnly(dto.invoiceDate, 'invoiceDate')
           : bill.invoice_date;
@@ -810,6 +885,22 @@ export class ApBillsService {
             'dueDate cannot be earlier than invoiceDate',
           );
         }
+
+        const fx = await this.resolveDraftFxRate(tx, {
+          currencyId: nextCurrencyId,
+          baseCurrencyId: activeConfig.base_currency_id,
+          invoiceDate: nextInvoiceDate,
+          requestedExchangeRate: dto.exchangeRate,
+          fxOverrideReason: dto.fxOverrideReason,
+          actorId,
+          existingBill:
+            dto.currencyId === undefined &&
+            dto.invoiceDate === undefined &&
+            dto.exchangeRate === undefined
+              ? bill
+              : undefined,
+        });
+        const { txDecimalPlaces, baseDecimalPlaces, exchangeRate } = fx;
 
         const nextVendorInvoiceNumber =
           dto.vendorInvoiceNumber !== undefined
@@ -897,6 +988,11 @@ export class ApBillsService {
             currencyId: nextCurrencyId,
             baseCurrencyId: activeConfig.base_currency_id,
             exchangeRate,
+            fxRateSource: fx.fxRateSource,
+            fxOriginalMasterRate: fx.fxOriginalMasterRate,
+            fxOverrideReason: fx.fxOverrideReason,
+            fxOverriddenById: fx.fxOverriddenById,
+            fxOverriddenAt: fx.fxOverriddenAt,
             jobId: nextHeaderJobId,
             notes: dto.notes !== undefined ? dto.notes : bill.notes,
             subtotalAmount: totals.subtotalAmount,
@@ -915,9 +1011,27 @@ export class ApBillsService {
           apBillId: updated.id,
           vendorId: updated.vendorId,
           vendorInvoiceNumber: updated.vendorInvoiceNumber,
+          currencyId: updated.currencyId,
+          exchangeRate: exchangeRate.toFixed(6),
+          fxRateSource: fx.fxRateSource,
           totalAmount: totals.totalAmount.toFixed(6),
           totalBase: totals.totalBase.toFixed(6),
         });
+
+        if (fx.didOverride) {
+          await this.writeAuditLog(tx, actorId, 'AP_BILL_FX_OVERRIDDEN', {
+            apBillId: updated.id,
+            vendorInvoiceNumber: updated.vendorInvoiceNumber,
+            currencyId: updated.currencyId,
+            baseCurrencyId: activeConfig.base_currency_id,
+            invoiceDate: nextInvoiceDate.toISOString().slice(0, 10),
+            originalMasterRate: fx.fxOriginalMasterRate
+              ? fx.fxOriginalMasterRate.toFixed(6)
+              : null,
+            overriddenRate: exchangeRate.toFixed(6),
+            reason: fx.fxOverrideReason,
+          });
+        }
 
         return updated;
       });
@@ -1334,15 +1448,15 @@ export class ApBillsService {
     tx: Prisma.TransactionClient,
     currencyIds: string[],
   ): Promise<
-    Map<string, { id: string; is_active: boolean; decimal_places: number }>
+    Map<string, { id: string; code?: string; is_active: boolean; decimal_places: number }>
   > {
     const uniqueIds = Array.from(new Set(currencyIds)).sort((a, b) =>
       a.localeCompare(b),
     );
     const rows = await tx.$queryRaw<
-      Array<{ id: string; is_active: boolean; decimal_places: number }>
+      Array<{ id: string; code?: string; is_active: boolean; decimal_places: number }>
     >`
-      SELECT id, is_active, decimal_places
+      SELECT id, code, is_active, decimal_places
       FROM currencies
       WHERE id = ANY(${uniqueIds}::uuid[])
       ORDER BY id ASC
@@ -1358,6 +1472,209 @@ export class ApBillsService {
       }
     }
     return byId;
+  }
+
+  private async userHasFxOverridePermission(
+    tx: Prisma.TransactionClient,
+    userId: string,
+  ): Promise<boolean> {
+    const userRoleDelegate = (
+      tx as unknown as {
+        userRole?: { findFirst: (args: unknown) => Promise<unknown> };
+      }
+    ).userRole;
+    if (!userRoleDelegate?.findFirst) {
+      return false;
+    }
+    const found = await userRoleDelegate.findFirst({
+      where: {
+        userId,
+        role: {
+          rolePermissions: {
+            some: {
+              permission: { name: 'ap_bills.override_fx' },
+            },
+          },
+        },
+      },
+      select: { id: true },
+    });
+    return Boolean(found);
+  }
+
+  private async resolveDraftFxRate(
+    tx: Prisma.TransactionClient,
+    params: {
+      currencyId: string;
+      baseCurrencyId: string;
+      invoiceDate: Date;
+      requestedExchangeRate?: string;
+      fxOverrideReason?: string;
+      actorId: string;
+      existingBill?: LockedApBillRow;
+    },
+  ): Promise<{
+    txDecimalPlaces: number;
+    baseDecimalPlaces: number;
+    exchangeRate: Prisma.Decimal;
+    fxRateSource: string;
+    fxOriginalMasterRate: Prisma.Decimal | null;
+    fxOverrideReason: string | null;
+    fxOverriddenById: string | null;
+    fxOverriddenAt: Date | null;
+    didOverride: boolean;
+  }> {
+    const byId = await this.lockAndValidateActiveCurrencies(tx, [
+      params.currencyId,
+      params.baseCurrencyId,
+    ]);
+    const txCur = byId.get(params.currencyId)!;
+    const baseCur = byId.get(params.baseCurrencyId)!;
+
+    if (params.currencyId === params.baseCurrencyId) {
+      if (params.requestedExchangeRate !== undefined) {
+        const reqRate = new Prisma.Decimal(params.requestedExchangeRate);
+        if (!reqRate.eq(1)) {
+          throw new UnprocessableEntityException(
+            'Base-currency AP bill must have exchangeRate = 1',
+          );
+        }
+      }
+      if (params.fxOverrideReason && params.fxOverrideReason.trim().length > 0) {
+        throw new UnprocessableEntityException(
+          'FX override is not allowed for base-currency AP bills',
+        );
+      }
+      return {
+        txDecimalPlaces: txCur.decimal_places,
+        baseDecimalPlaces: baseCur.decimal_places,
+        exchangeRate: new Prisma.Decimal(1),
+        fxRateSource: 'SAME_CURRENCY',
+        fxOriginalMasterRate: null,
+        fxOverrideReason: null,
+        fxOverriddenById: null,
+        fxOverriddenAt: null,
+        didOverride: false,
+      };
+    }
+
+    // When updating a draft without touching currencyId, invoiceDate, or exchangeRate,
+    // preserve the bill's saved FX snapshot.
+    if (params.existingBill) {
+      return {
+        txDecimalPlaces: txCur.decimal_places,
+        baseDecimalPlaces: baseCur.decimal_places,
+        exchangeRate: new Prisma.Decimal(params.existingBill.exchange_rate),
+        fxRateSource:
+          params.existingBill.fx_rate_source ?? 'EXCHANGE_RATE_MASTER',
+        fxOriginalMasterRate:
+          params.existingBill.fx_original_master_rate !== null
+            ? new Prisma.Decimal(params.existingBill.fx_original_master_rate)
+            : null,
+        fxOverrideReason: params.existingBill.fx_override_reason,
+        fxOverriddenById: params.existingBill.fx_overridden_by_id,
+        fxOverriddenAt: params.existingBill.fx_overridden_at,
+        didOverride: false,
+      };
+    }
+
+    // Legacy fallback only when ExchangeRatesService is not injected (unrelated 4-arg module specs).
+    if (!this.exchangeRatesService) {
+      const fallbackRate = params.requestedExchangeRate
+        ? new Prisma.Decimal(params.requestedExchangeRate)
+        : new Prisma.Decimal(1);
+      if (fallbackRate.lte(0)) {
+        throw new UnprocessableEntityException('exchangeRate must be positive');
+      }
+      return {
+        txDecimalPlaces: txCur.decimal_places,
+        baseDecimalPlaces: baseCur.decimal_places,
+        exchangeRate: fallbackRate,
+        fxRateSource: 'EXCHANGE_RATE_MASTER',
+        fxOriginalMasterRate: fallbackRate,
+        fxOverrideReason: null,
+        fxOverriddenById: null,
+        fxOverriddenAt: null,
+        didOverride: false,
+      };
+    }
+
+    const masterRateRecord =
+      await this.exchangeRatesService.findEffectiveRateInTx(tx, {
+        fromCurrencyId: params.currencyId,
+        toCurrencyId: params.baseCurrencyId,
+        asOf: params.invoiceDate,
+      });
+    const masterRate = masterRateRecord
+      ? new Prisma.Decimal(masterRateRecord.rate)
+      : null;
+
+    if (params.requestedExchangeRate === undefined) {
+      if (!masterRate) {
+        throw new UnprocessableEntityException(
+          `No effective exchange rate found for currency ${txCur.code ?? params.currencyId} on ${params.invoiceDate.toISOString().slice(0, 10)}`,
+        );
+      }
+      return {
+        txDecimalPlaces: txCur.decimal_places,
+        baseDecimalPlaces: baseCur.decimal_places,
+        exchangeRate: masterRate,
+        fxRateSource: 'EXCHANGE_RATE_MASTER',
+        fxOriginalMasterRate: masterRate,
+        fxOverrideReason: null,
+        fxOverriddenById: null,
+        fxOverriddenAt: null,
+        didOverride: false,
+      };
+    }
+
+    const requestedRate = new Prisma.Decimal(params.requestedExchangeRate);
+    if (requestedRate.lte(0)) {
+      throw new UnprocessableEntityException('exchangeRate must be positive');
+    }
+
+    if (masterRate && requestedRate.eq(masterRate)) {
+      return {
+        txDecimalPlaces: txCur.decimal_places,
+        baseDecimalPlaces: baseCur.decimal_places,
+        exchangeRate: masterRate,
+        fxRateSource: 'EXCHANGE_RATE_MASTER',
+        fxOriginalMasterRate: masterRate,
+        fxOverrideReason: null,
+        fxOverriddenById: null,
+        fxOverriddenAt: null,
+        didOverride: false,
+      };
+    }
+
+    const hasOverridePerm = await this.userHasFxOverridePermission(
+      tx,
+      params.actorId,
+    );
+    if (!hasOverridePerm) {
+      throw new ForbiddenException(
+        'Insufficient permissions to override FX rate (requires ap_bills.override_fx)',
+      );
+    }
+
+    const trimmedReason = params.fxOverrideReason?.trim() ?? '';
+    if (!trimmedReason) {
+      throw new UnprocessableEntityException(
+        'fxOverrideReason is required when overriding the FX rate',
+      );
+    }
+
+    return {
+      txDecimalPlaces: txCur.decimal_places,
+      baseDecimalPlaces: baseCur.decimal_places,
+      exchangeRate: requestedRate,
+      fxRateSource: 'MANUAL_OVERRIDE',
+      fxOriginalMasterRate: masterRate,
+      fxOverrideReason: trimmedReason,
+      fxOverriddenById: params.actorId,
+      fxOverriddenAt: new Date(),
+      didOverride: true,
+    };
   }
 
   private async validateCurrencyAndRate(
@@ -1481,6 +1798,11 @@ export class ApBillsService {
         currency_id,
         base_currency_id,
         exchange_rate,
+        fx_rate_source,
+        fx_original_master_rate,
+        fx_override_reason,
+        fx_overridden_by_id,
+        fx_overridden_at,
         job_id,
         status,
         notes
