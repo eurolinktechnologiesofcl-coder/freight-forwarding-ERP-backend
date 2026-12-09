@@ -30,8 +30,11 @@ export class ApprovalsController {
 
   @Get(':id')
   @RequirePermissions('approvals.read')
-  getRequestById(@Param('id', new ParseUUIDPipe()) id: string) {
-    return this.approvalsService.getRequestById(id);
+  getRequestById(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.approvalsService.getRequestById(id, user);
   }
 
   @Post(':id/approve')

@@ -1209,4 +1209,64 @@ describe.skipIf(!testDbUrl)('RateRequests PostgreSQL Integration', () => {
       service.retryEmailLog(rrAgent.id, failedAgentLog.id, actorId),
     ).rejects.toThrow(UnprocessableEntityException);
   });
+
+  it('excludes customer pricing from vendor rate request emails, blocks duplicate send, and supports deliberate resend', async () => {
+    const enq = await createOpenEnquiry('RESEND');
+    const v = await createVendor(true, 'RSV');
+    emailProviderMock.sendEmail.mockClear();
+
+    const rr = await service.createRateRequest(
+      {
+        requestNo: `VRR-RESEND-${runSuffix}`,
+        enquiryId: enq.id,
+        mode: TransportMode.SEA,
+        notes: 'Quotation Ref: QUO-2026-TEST',
+        items: [
+          {
+            lineNo: 1,
+            chargeCodeId: activeChargeCodeId,
+            description: 'Ocean Freight 40ft',
+            quantity: 2,
+          },
+        ],
+        recipients: [{ vendorId: v.id, recipientEmail: v.email! }],
+      },
+      actorId,
+    );
+    createdRateRequestIds.push(rr.id);
+
+    const sent = await service.sendRateRequest(rr.id, actorId);
+    expect(sent.status).toBe(RateRequestStatus.SENT);
+    expect(emailProviderMock.sendEmail).toHaveBeenCalledTimes(1);
+    const firstCall = emailProviderMock.sendEmail.mock.calls[0][0] as {
+      subject: string;
+      body: string;
+    };
+    const emailText = `${firstCall.subject}\n${firstCall.body}`;
+    expect(emailText).toContain(enq.enquiryNo);
+    expect(emailText).not.toMatch(/selling|margin|profit|grand\s*total|tax\s*total/i);
+
+    // Duplicate send is blocked
+    await expect(service.sendRateRequest(rr.id, actorId)).rejects.toThrow(
+      ConflictException,
+    );
+
+    // Deliberate resend creates a second log and writes RATE_REQUEST_EMAIL_RESENT audit log
+    const resent = await service.resendToRecipient(
+      rr.id,
+      sent.recipients[0].id,
+      actorId,
+    );
+    expect(resent.emailLogs).toHaveLength(2);
+    expect(emailProviderMock.sendEmail).toHaveBeenCalledTimes(2);
+
+    const resendAudit = await prisma.auditLog.findFirst({
+      where: {
+        module: 'RATE_REQUESTS',
+        action: 'RATE_REQUEST_EMAIL_RESENT',
+        description: { contains: rr.id },
+      },
+    });
+    expect(resendAudit).not.toBeNull();
+  });
 });

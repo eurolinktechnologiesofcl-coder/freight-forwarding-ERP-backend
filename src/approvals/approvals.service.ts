@@ -14,6 +14,7 @@ import {
   Prisma,
 } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
+import type { AuthenticatedUser } from '../auth/strategies/jwt.strategy.js';
 import { ApprovalPolicyService } from './approval-policy.service.js';
 import type { ApprovalTargetContext } from './approval-target-handler.interface.js';
 import { ApprovalTargetHandlerRegistry } from './approval-target-handler.registry.js';
@@ -135,7 +136,7 @@ export class ApprovalsService {
     };
   }
 
-  async getRequestById(id: string) {
+  async getRequestById(id: string, actor?: AuthenticatedUser) {
     const req = await this.prisma.approvalRequest.findUnique({
       where: { id },
       include: REQUEST_INCLUDE,
@@ -143,7 +144,196 @@ export class ApprovalsService {
     if (!req) {
       throw new NotFoundException(`Approval request ${id} not found`);
     }
-    return req;
+
+    if (
+      req.entityType !== ApprovalEntityType.QUOTATION_VERSION ||
+      !req.quotationVersionId
+    ) {
+      return req;
+    }
+
+    const canViewCosting = await this.canViewInternalCosting(actor);
+    const version = await this.prisma.quotationVersion.findUnique({
+      where: { id: req.quotationVersionId },
+      select: {
+        id: true,
+        versionNo: true,
+        status: true,
+        isLocked: true,
+        validUntil: true,
+        exchangeRateSnapshot: true,
+        subtotal: true,
+        taxTotal: true,
+        totalAmount: true,
+        createdAt: true,
+        currency: {
+          select: { id: true, code: true, symbol: true, decimalPlaces: true },
+        },
+        documentTemplate: {
+          select: { id: true, code: true, name: true, documentType: true },
+        },
+        quotation: {
+          select: {
+            id: true,
+            quotationNo: true,
+            status: true,
+            createdAt: true,
+            customer: {
+              select: {
+                id: true,
+                code: true,
+                name: true,
+                contactPerson: true,
+                email: true,
+                phone: true,
+              },
+            },
+            enquiry: {
+              select: {
+                id: true,
+                enquiryNo: true,
+                mode: true,
+                cargoDescription: true,
+                originPort: {
+                  select: {
+                    id: true,
+                    code: true,
+                    name: true,
+                    country: { select: { name: true } },
+                  },
+                },
+                destinationPort: {
+                  select: {
+                    id: true,
+                    code: true,
+                    name: true,
+                    country: { select: { name: true } },
+                  },
+                },
+                incoterm: { select: { id: true, code: true, name: true } },
+                lead: {
+                  select: {
+                    id: true,
+                    customerName: true,
+                    contactPerson: true,
+                    contactEmail: true,
+                    contactPhone: true,
+                    origin: true,
+                    destination: true,
+                    cargoDescription: true,
+                    country: { select: { name: true } },
+                    state: { select: { name: true } },
+                    city: { select: { name: true } },
+                  },
+                },
+              },
+            },
+          },
+        },
+        lines: {
+          orderBy: [{ lineNo: 'asc' }, { id: 'asc' }],
+          select: {
+            id: true,
+            lineNo: true,
+            description: true,
+            quantity: true,
+            unitPrice: true,
+            taxPercentageSnapshot: true,
+            taxAmount: true,
+            lineTotal: true,
+            chargeCode: { select: { id: true, code: true, name: true } },
+            taxType: { select: { id: true, code: true, name: true } },
+          },
+        },
+        ...(canViewCosting
+          ? {
+              costingVersion: {
+                select: {
+                  id: true,
+                  versionNo: true,
+                  status: true,
+                  totalBuying: true,
+                  marginAmount: true,
+                  marginPercent: true,
+                  totalSelling: true,
+                  exchangeRateSnapshot: true,
+                  currency: { select: { id: true, code: true, symbol: true } },
+                  costing: { select: { id: true, costingNo: true } },
+                  lines: {
+                    orderBy: [{ lineNo: 'asc' }, { id: 'asc' }],
+                    select: {
+                      id: true,
+                      lineNo: true,
+                      buyingRate: true,
+                      margin: true,
+                      sellingRate: true,
+                      chargeCode: { select: { id: true, code: true, name: true } },
+                      vendor: { select: { id: true, code: true, name: true } },
+                      currency: { select: { id: true, code: true, symbol: true } },
+                      vendorRateResponseLine: {
+                        select: {
+                          id: true,
+                          rateResponse: {
+                            select: {
+                              id: true,
+                              revisionNo: true,
+                              recipient: {
+                                select: {
+                                  vendor: { select: { code: true, name: true } },
+                                },
+                              },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            }
+          : {}),
+      },
+    });
+
+    return {
+      ...req,
+      canViewInternalCosting: canViewCosting,
+      quotationReview: version,
+    };
+  }
+
+  private async canViewInternalCosting(
+    actor?: AuthenticatedUser,
+  ): Promise<boolean> {
+    if (!actor?.id) {
+      return false;
+    }
+    if (
+      actor.roles?.some((r) => {
+        const norm = r.trim().toLowerCase();
+        return norm === 'super_admin' || norm === 'system administrator';
+      })
+    ) {
+      return true;
+    }
+    const userRoles = await this.prisma.userRole.findMany({
+      where: { userId: actor.id },
+      select: {
+        role: {
+          select: {
+            rolePermissions: {
+              select: { permission: { select: { name: true } } },
+            },
+          },
+        },
+      },
+    });
+    const permNames = new Set(
+      userRoles.flatMap((ur) =>
+        ur.role.rolePermissions.map((rp) => rp.permission.name),
+      ),
+    );
+    return permNames.has('costings.read') || permNames.has('approvals.approve');
   }
 
   async submitTargetApproval(

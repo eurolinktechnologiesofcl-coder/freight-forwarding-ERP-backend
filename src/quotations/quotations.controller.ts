@@ -9,7 +9,9 @@ import {
   Patch,
   Post,
   Query,
+  Res,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator.js';
 import type { AuthenticatedUser } from '../auth/strategies/jwt.strategy.js';
@@ -53,6 +55,22 @@ export class QuotationsController {
   @RequirePermissions('quotations.read')
   getQuotationById(@Param('id', ParseUUIDPipe) id: string) {
     return this.quotationsService.getQuotationById(id);
+  }
+
+  @Get(':id/pdf')
+  @RequirePermissions('quotations.read')
+  async downloadQuotationPdf(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Res() res: Response,
+  ) {
+    const { filename, buffer } =
+      await this.quotationsService.generateCustomerPdf(id);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${filename}"`,
+    );
+    res.send(buffer);
   }
 
   @Post(':id/versions')

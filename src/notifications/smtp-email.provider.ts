@@ -121,7 +121,8 @@ export class SmtpEmailProvider implements EmailProvider {
     try {
       const envelopeFrom = this.extractEmail(this.fromAddress || this.user);
       const envelopeTo = this.extractEmail(input.to);
-      const messageId = `<${input.idempotencyKey.replace(/[^a-zA-Z0-9._-]/g, '')}.${Date.now()}@apex-erp.local>`;
+      const senderDomain = envelopeFrom.split('@')[1] || 'gmail.com';
+      const messageId = `<${input.idempotencyKey.replace(/[^a-zA-Z0-9._-]/g, '')}.${Date.now()}@${senderDomain}>`;
 
       if (this.port === 465) {
         const tlsSock = await this.connectImplicitTls();
@@ -171,17 +172,49 @@ export class SmtpEmailProvider implements EmailProvider {
         ? `"${input.recipientName.replace(/"/g, '')}" <${envelopeTo}>`
         : envelopeTo;
 
-      const rawLines = [
+      const rawLines: string[] = [
+        `Date: ${new Date().toUTCString()}`,
         `From: ${this.fromAddress}`,
         `To: ${toHeader}`,
         `Subject: ${input.subject}`,
         `Message-ID: ${messageId}`,
         `X-Idempotency-Key: ${input.idempotencyKey}`,
         `MIME-Version: 1.0`,
-        `Content-Type: text/plain; charset=UTF-8`,
-        '',
-        ...input.body.split(/\r?\n/),
       ];
+
+      if (input.attachments && input.attachments.length > 0) {
+        const boundary = `----=_ApexERP_${Date.now().toString(16)}`;
+        rawLines.push(
+          `Content-Type: multipart/mixed; boundary="${boundary}"`,
+          '',
+          `--${boundary}`,
+          `Content-Type: text/plain; charset=UTF-8`,
+          `Content-Transfer-Encoding: 8bit`,
+          '',
+          ...input.body.split(/\r?\n/),
+        );
+
+        for (const att of input.attachments) {
+          const safeFilename = att.filename.replace(/["\r\n]/g, '_');
+          const b64 = att.content.toString('base64');
+          const wrappedB64 = b64.match(/.{1,76}/g) ?? [];
+          rawLines.push(
+            `--${boundary}`,
+            `Content-Type: ${att.contentType}; name="${safeFilename}"`,
+            `Content-Disposition: attachment; filename="${safeFilename}"`,
+            `Content-Transfer-Encoding: base64`,
+            '',
+            ...wrappedB64,
+          );
+        }
+        rawLines.push(`--${boundary}--`);
+      } else {
+        rawLines.push(
+          `Content-Type: text/plain; charset=UTF-8`,
+          '',
+          ...input.body.split(/\r?\n/),
+        );
+      }
 
       // Dot-stuff lines beginning with '.' per RFC 5321
       const stuffed = rawLines

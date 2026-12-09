@@ -773,4 +773,293 @@ describe.skipIf(!testDbUrl)('Quotations Lifecycle & Follow-Up PG Integration', (
     expect([esExp, esSub].filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     expect([esExp, esSub].filter((r) => r.status === 'rejected')).toHaveLength(1);
   });
+
+  it('automatically creates or reuses Customer on markWon for Lead-linked Enquiry without Customer Master', async () => {
+    const country = await prisma.country.findFirstOrThrow({
+      where: { isActive: true },
+    });
+
+    // Case A: No matching Customer exists -> markWon creates Customer & links Quotation + Enquiry
+    const leadA = await prisma.lead.create({
+      data: {
+        customerName: `AutoCust Co ${runSuffix}`,
+        contactPerson: 'Alex Buyer',
+        contactEmail: `autocust-${runSuffix.toLowerCase()}@example.com`,
+        contactPhone: '+91-9888888888',
+        origin: 'Chennai',
+        destination: 'Kuwait',
+        mode: TransportMode.SEA,
+        countryId: country.id,
+        status: 'CONVERTED',
+        createdById: creatorId,
+      },
+    });
+    const enqA = await prisma.salesEnquiry.create({
+      data: {
+        enquiryNo: `QLC-ENQ-AUTOCUST-${runSuffix}`,
+        leadId: leadA.id,
+        customerId: null,
+        mode: TransportMode.SEA,
+        createdById: creatorId,
+      },
+    });
+    const qA = await quotationsService.createQuotation(
+      {
+        quotationNo: `QLC-AUTOCUST-${runSuffix}`,
+        enquiryId: enqA.id,
+        currencyId: baseCurrencyId,
+        validUntil: '2026-12-31',
+        lines: [{ lineNo: 1, chargeCodeId, quantity: 1, unitPrice: 500 }],
+      },
+      creatorId,
+    );
+    expect(qA.customerId).toBeNull();
+
+    const subA = await quotationsService.submitVersionForApproval(
+      qA.id,
+      qA.versions[0].id,
+      creatorId,
+    );
+    await approvalsService.approveRequest(
+      subA.approvalRequest.id,
+      { comment: 'Approved' },
+      approverId,
+    );
+    await quotationsService.sendQuotation(qA.id, creatorId);
+
+    const wonA = await quotationsService.markWon(
+      qA.id,
+      { reason: 'Confirmed by prospect' },
+      creatorId,
+    );
+    expect(wonA.status).toBe(QuotationStatus.WON);
+    expect(wonA.customerId).not.toBeNull();
+
+    const createdCust = await prisma.customer.findUniqueOrThrow({
+      where: { id: wonA.customerId! },
+    });
+    expect(createdCust.name).toBe(`AutoCust Co ${runSuffix}`);
+    expect(createdCust.email).toBe(
+      `autocust-${runSuffix.toLowerCase()}@example.com`,
+    );
+    expect(createdCust.code).toMatch(/^CUS-\d{4}-\d{4,}$/);
+
+    const updatedEnqA = await prisma.salesEnquiry.findUniqueOrThrow({
+      where: { id: enqA.id },
+    });
+    expect(updatedEnqA.customerId).toBe(createdCust.id);
+
+    // Repeated markWon is rejected (409) and creates no duplicate customer
+    await expect(
+      quotationsService.markWon(qA.id, { reason: 'Duplicate' }, creatorId),
+    ).rejects.toThrow(ConflictException);
+
+    // Case B: Existing Customer matches by email -> markWon reuses existing Customer
+    const leadB = await prisma.lead.create({
+      data: {
+        customerName: `AutoCust Co ${runSuffix} Branch`,
+        contactPerson: 'Alex Buyer',
+        contactEmail: `AUTOCUST-${runSuffix.toLowerCase()}@example.com`,
+        origin: 'Mumbai',
+        destination: 'Kuwait',
+        mode: TransportMode.AIR,
+        countryId: country.id,
+        status: 'CONVERTED',
+        createdById: creatorId,
+      },
+    });
+    const enqB = await prisma.salesEnquiry.create({
+      data: {
+        enquiryNo: `QLC-ENQ-REUSE-${runSuffix}`,
+        leadId: leadB.id,
+        customerId: null,
+        mode: TransportMode.AIR,
+        createdById: creatorId,
+      },
+    });
+    const qB = await quotationsService.createQuotation(
+      {
+        quotationNo: `QLC-REUSE-${runSuffix}`,
+        enquiryId: enqB.id,
+        currencyId: baseCurrencyId,
+        validUntil: '2026-12-31',
+        lines: [{ lineNo: 1, chargeCodeId, quantity: 1, unitPrice: 600 }],
+      },
+      creatorId,
+    );
+    const subB = await quotationsService.submitVersionForApproval(
+      qB.id,
+      qB.versions[0].id,
+      creatorId,
+    );
+    await approvalsService.approveRequest(
+      subB.approvalRequest.id,
+      { comment: 'Approved' },
+      approverId,
+    );
+    await quotationsService.sendQuotation(qB.id, creatorId);
+
+    const wonB = await quotationsService.markWon(
+      qB.id,
+      { reason: 'Confirmed' },
+      creatorId,
+    );
+    expect(wonB.customerId).toBe(createdCust.id);
+    const matchingCusts = await prisma.customer.findMany({
+      where: {
+        email: {
+          equals: `autocust-${runSuffix.toLowerCase()}@example.com`,
+          mode: 'insensitive',
+        },
+      },
+    });
+    expect(matchingCusts).toHaveLength(1);
+  });
+
+  it('returns exact v1 quotationReview snapshot on getRequestById after v2 is created and restricts internal costing by permission', async () => {
+    const approvePerm = await prisma.permission.upsert({
+      where: { name: 'approvals.approve' },
+      update: {},
+      create: { name: 'approvals.approve', description: 'Approve requests' },
+    });
+    await prisma.rolePermission.upsert({
+      where: {
+        roleId_permissionId: {
+          roleId: approverRoleId,
+          permissionId: approvePerm.id,
+        },
+      },
+      update: {},
+      create: { roleId: approverRoleId, permissionId: approvePerm.id },
+    });
+
+    const q = await quotationsService.createQuotation(
+      {
+        quotationNo: `QLC-REV-${runSuffix}`,
+        enquiryId,
+        currencyId: baseCurrencyId,
+        validUntil: '2026-12-31',
+        lines: [{ lineNo: 1, chargeCodeId, quantity: 2, unitPrice: 500 }],
+      },
+      creatorId,
+    );
+    const v1Id = q.versions[0].id;
+    const sub1 = await quotationsService.submitVersionForApproval(
+      q.id,
+      v1Id,
+      creatorId,
+    );
+
+    // Reject v1 and create v2 with different unitPrice
+    await approvalsService.rejectRequest(
+      sub1.approvalRequest.id,
+      { comment: 'Needs updated rate' },
+      approverId,
+    );
+    const v2 = await quotationsService.createVersion(
+      q.id,
+      {
+        currencyId: baseCurrencyId,
+        validUntil: '2026-12-31',
+        lines: [{ lineNo: 1, chargeCodeId, quantity: 2, unitPrice: 750 }],
+      },
+      creatorId,
+    );
+    expect(v2.versions[0].versionNo).toBe(2);
+
+    // Authorized approver sees exact v1 snapshot (1000 totalAmount, versionNo 1), not v2 (1500)
+    const detailApprover = (await approvalsService.getRequestById(
+      sub1.approvalRequest.id,
+      { id: approverId, name: 'Approver', email: 'a@example.com', roles: [] },
+    )) as {
+      canViewInternalCosting?: boolean;
+      quotationReview?: {
+        versionNo: number;
+        totalAmount: unknown;
+        lines: Array<{ unitPrice: unknown }>;
+      } | null;
+    };
+    expect(detailApprover.canViewInternalCosting).toBe(true);
+    expect(detailApprover.quotationReview?.versionNo).toBe(1);
+    expect(Number(detailApprover.quotationReview?.totalAmount)).toBe(1000);
+    expect(Number(detailApprover.quotationReview?.lines[0].unitPrice)).toBe(
+      500,
+    );
+
+    // User without costings.read or approvals.approve cannot see internal costing
+    const detailReadOnly = (await approvalsService.getRequestById(
+      sub1.approvalRequest.id,
+      { id: creatorId, name: 'Creator', email: 'c@example.com', roles: [] },
+    )) as {
+      canViewInternalCosting?: boolean;
+      quotationReview?: { costingVersion?: unknown } | null;
+    };
+    expect(detailReadOnly.canViewInternalCosting).toBe(false);
+    expect(detailReadOnly.quotationReview?.costingVersion).toBeUndefined();
+  });
+
+  it('generates customer-facing PDF and sends it by email on sendQuotation without exposing internal costing', async () => {
+    await prisma.customer.update({
+      where: { id: customerId },
+      data: { email: `qlc-cust-${runSuffix.toLowerCase()}@example.com` },
+    });
+    const q = await quotationsService.createQuotation(
+      {
+        quotationNo: `QLC-PDF-${runSuffix}`,
+        enquiryId,
+        currencyId: baseCurrencyId,
+        validUntil: '2026-12-31',
+        lines: [
+          {
+            lineNo: 1,
+            chargeCodeId,
+            description: 'Ocean Freight Export',
+            quantity: 1,
+            unitPrice: 1250,
+          },
+        ],
+      },
+      creatorId,
+    );
+    const sub = await quotationsService.submitVersionForApproval(
+      q.id,
+      q.versions[0].id,
+      creatorId,
+    );
+    await approvalsService.approveRequest(
+      sub.approvalRequest.id,
+      { comment: 'Approved' },
+      approverId,
+    );
+
+    const { filename, buffer } = await quotationsService.generateCustomerPdf(
+      q.id,
+    );
+    expect(filename).toBe(`${q.quotationNo}-v1.pdf`);
+    const pdfText = buffer.toString('utf8');
+    expect(pdfText.startsWith('%PDF-1.4')).toBe(true);
+    expect(pdfText).toContain(q.quotationNo);
+    expect(pdfText).not.toMatch(/buying|margin|profit/i);
+
+    const sentEmails: Array<{ to: string; subject: string; attachments?: Array<{ filename: string }> }> = [];
+    const svcWithEmail = new QuotationsService(
+      prisma as unknown as PrismaService,
+      approvalsService,
+      {
+        sendEmail: async (input) => {
+          sentEmails.push(input);
+          return { status: 'ACCEPTED_BY_SMTP', providerMessageId: 'msg-pdf-1' };
+        },
+      },
+    );
+
+    const sentRes = (await svcWithEmail.sendQuotation(q.id, creatorId)) as {
+      status: QuotationStatus;
+      emailDelivery?: { attempted: boolean; status: string };
+    };
+    expect(sentRes.status).toBe(QuotationStatus.SENT);
+    expect(sentRes.emailDelivery?.status).toBe('ACCEPTED_BY_SMTP');
+    expect(sentEmails).toHaveLength(1);
+    expect(sentEmails[0].attachments?.[0]?.filename).toBe(`${q.quotationNo}-v1.pdf`);
+  });
 });

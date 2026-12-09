@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   NotFoundException,
   Optional,
@@ -11,6 +12,7 @@ import {
   ApprovalRequestStatus,
   CostingVersionStatus,
   EnquiryStatus,
+  NotificationChannel,
   Prisma,
   QuotationStatus,
   QuotationVersionStatus,
@@ -18,6 +20,18 @@ import {
 } from '@prisma/client';
 import { ApprovalsService } from '../approvals/approvals.service.js';
 import { PrismaService } from '../database/prisma.service.js';
+import {
+  EMAIL_PROVIDER,
+  type EmailProvider,
+} from '../notifications/email-provider.interface.js';
+import {
+  isValidEmailAddress,
+  renderTemplateString,
+} from '../notifications/template-renderer.js';
+import {
+  buildCustomerQuotationPdf,
+  type CustomerQuotationPdfInput,
+} from './quotation-pdf.util.js';
 import type { CreateQuotationFollowUpDto } from './dto/create-quotation-follow-up.dto.js';
 import type { CreateQuotationVersionDto } from './dto/create-quotation-version.dto.js';
 import type { CreateQuotationDto } from './dto/create-quotation.dto.js';
@@ -142,6 +156,7 @@ const QUOTATION_LIST_SELECT = {
       status: true,
       originPort: { select: { id: true, code: true, name: true } },
       destinationPort: { select: { id: true, code: true, name: true } },
+      lead: { select: { id: true, customerName: true } },
     },
   },
   currentVersion: {
@@ -189,6 +204,7 @@ const QUOTATION_DETAIL_SELECT = {
       status: true,
       originPort: { select: { id: true, code: true, name: true } },
       destinationPort: { select: { id: true, code: true, name: true } },
+      lead: { select: { id: true, customerName: true } },
     },
   },
   createdBy: {
@@ -268,11 +284,14 @@ const QUOTATION_DETAIL_SELECT = {
   },
 } satisfies Prisma.QuotationSelect;
 
+export const QUOTATION_SEND_CUSTOMER_EVENT = 'QUOTATION_SEND_CUSTOMER';
+
 @Injectable()
 export class QuotationsService {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly approvalsService?: ApprovalsService,
+    @Optional() @Inject(EMAIL_PROVIDER) private readonly emailProvider?: EmailProvider,
   ) {}
 
   async createQuotation(dto: CreateQuotationDto, actorId: string) {
@@ -880,8 +899,23 @@ export class QuotationsService {
     };
   }
 
+  async generateCustomerPdf(quotationId: string): Promise<{
+    filename: string;
+    buffer: Buffer;
+  }> {
+    const { pdfInput } = await this.loadCustomerPdfData(
+      this.prisma,
+      quotationId,
+    );
+    const buffer = buildCustomerQuotationPdf(pdfInput);
+    return {
+      filename: `${pdfInput.quotationNo}-v${pdfInput.versionNo}.pdf`,
+      buffer,
+    };
+  }
+
   async sendQuotation(quotationId: string, actorId: string) {
-    return this.prisma.$transaction(async (tx) => {
+    const txResult = await this.prisma.$transaction(async (tx) => {
       const locked = await this.lockQuotationForUpdate(tx, quotationId);
 
       if (locked.status === QuotationStatus.SENT) {
@@ -934,11 +968,264 @@ export class QuotationsService {
         },
       });
 
-      return tx.quotation.findUniqueOrThrow({
+      const template = await tx.notificationTemplate.findFirst({
+        where: {
+          eventType: QUOTATION_SEND_CUSTOMER_EVENT,
+          channel: NotificationChannel.EMAIL,
+          isActive: true,
+        },
+        orderBy: { updatedAt: 'desc' },
+      });
+
+      const { pdfInput, recipientEmail, recipientName } =
+        await this.loadCustomerPdfData(tx, quotationId, approvedVersion.id);
+
+      const quotation = await tx.quotation.findUniqueOrThrow({
         where: { id: quotationId },
         select: QUOTATION_DETAIL_SELECT,
       });
+
+      return {
+        quotation,
+        pdfInput,
+        recipientEmail,
+        recipientName,
+        template,
+      };
     });
+
+    const emailDelivery: {
+      attempted: boolean;
+      status: string;
+      recipientEmail: string | null;
+      errorMessage?: string;
+    } = {
+      attempted: false,
+      status: 'SKIPPED',
+      recipientEmail: txResult.recipientEmail,
+    };
+
+    if (
+      this.emailProvider &&
+      txResult.recipientEmail &&
+      isValidEmailAddress(txResult.recipientEmail)
+    ) {
+      emailDelivery.attempted = true;
+      try {
+        const pdfBuffer = buildCustomerQuotationPdf(txResult.pdfInput);
+        const filename = `${txResult.pdfInput.quotationNo}-v${txResult.pdfInput.versionNo}.pdf`;
+        const vars = {
+          quotationNo: txResult.pdfInput.quotationNo,
+          versionNo: txResult.pdfInput.versionNo,
+          customerName: txResult.recipientName || txResult.pdfInput.customerName,
+          enquiryNo: txResult.pdfInput.enquiryNo,
+          originPort: txResult.pdfInput.originPort,
+          destinationPort: txResult.pdfInput.destinationPort,
+          mode: txResult.pdfInput.mode,
+          currencyCode: txResult.pdfInput.currencyCode,
+          grandTotal: txResult.pdfInput.grandTotal,
+          validUntil: txResult.pdfInput.validUntil,
+        };
+        const subject = txResult.template
+          ? renderTemplateString(txResult.template.subjectTemplate, vars).slice(0, 500)
+          : `Freight Quotation ${vars.quotationNo} (v${vars.versionNo}) - ${vars.customerName}`;
+        const body = txResult.template
+          ? renderTemplateString(txResult.template.bodyTemplate, vars)
+          : `Dear ${vars.customerName},\n\nPlease find attached our freight quotation ${vars.quotationNo} (v${vars.versionNo}) for ${vars.originPort} to ${vars.destinationPort} (${vars.mode}).\n\nTotal Amount: ${vars.currencyCode} ${vars.grandTotal}\nValid Until: ${vars.validUntil}\n\nPlease let us know if you would like to confirm and proceed.\n\nRegards,\nApex Global Freight Services`;
+
+        const res = await this.emailProvider.sendEmail({
+          to: txResult.recipientEmail,
+          recipientName: txResult.recipientName,
+          subject,
+          body,
+          idempotencyKey: `quotation-send-${txResult.quotation.id}-v${txResult.pdfInput.versionNo}`,
+          attachments: [
+            {
+              filename,
+              contentType: 'application/pdf',
+              content: pdfBuffer,
+            },
+          ],
+        });
+        emailDelivery.status = res.status;
+        emailDelivery.errorMessage = res.errorMessage;
+
+        await this.prisma.auditLog.create({
+          data: {
+            userId: actorId,
+            module: 'QUOTATIONS',
+            action:
+              res.status === 'ACCEPTED_BY_SMTP'
+                ? 'QUOTATION_EMAIL_SENT'
+                : 'QUOTATION_EMAIL_FAILED',
+            description: JSON.stringify({
+              entityType: 'Quotation',
+              entityId: txResult.quotation.id,
+              recipientEmail: txResult.recipientEmail,
+              status: res.status,
+              errorMessage: res.errorMessage ?? null,
+            }),
+          },
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        emailDelivery.status = 'FAILED';
+        emailDelivery.errorMessage = msg;
+      }
+    }
+
+    return {
+      ...txResult.quotation,
+      emailDelivery,
+    };
+  }
+
+  private async loadCustomerPdfData(
+    db: Prisma.TransactionClient | PrismaService,
+    quotationId: string,
+    explicitVersionId?: string,
+  ): Promise<{
+    pdfInput: CustomerQuotationPdfInput;
+    recipientEmail: string | null;
+    recipientName: string | null;
+  }> {
+    const q = await db.quotation.findUnique({
+      where: { id: quotationId },
+      select: {
+        id: true,
+        quotationNo: true,
+        status: true,
+        approvedVersionId: true,
+        currentVersionId: true,
+        createdAt: true,
+        customer: {
+          select: {
+            name: true,
+            contactPerson: true,
+            email: true,
+            phone: true,
+          },
+        },
+        enquiry: {
+          select: {
+            enquiryNo: true,
+            mode: true,
+            cargoDescription: true,
+            originPort: { select: { code: true, name: true } },
+            destinationPort: { select: { code: true, name: true } },
+            incoterm: { select: { code: true, name: true } },
+            lead: {
+              select: {
+                customerName: true,
+                contactPerson: true,
+                contactEmail: true,
+                contactPhone: true,
+                origin: true,
+                destination: true,
+                cargoDescription: true,
+              },
+            },
+          },
+        },
+      },
+    });
+    if (!q) {
+      throw new NotFoundException(`Quotation ${quotationId} not found`);
+    }
+    const targetVersionId =
+      explicitVersionId ?? q.approvedVersionId ?? q.currentVersionId;
+    if (!targetVersionId) {
+      throw new UnprocessableEntityException(
+        `Quotation ${q.quotationNo} has no version to render`,
+      );
+    }
+
+    const ver = await db.quotationVersion.findUnique({
+      where: { id: targetVersionId },
+      select: {
+        versionNo: true,
+        validUntil: true,
+        subtotal: true,
+        taxTotal: true,
+        totalAmount: true,
+        createdAt: true,
+        currency: { select: { code: true, decimalPlaces: true } },
+        lines: {
+          orderBy: [{ lineNo: 'asc' }, { id: 'asc' }],
+          select: {
+            lineNo: true,
+            description: true,
+            quantity: true,
+            unitPrice: true,
+            taxPercentageSnapshot: true,
+            taxAmount: true,
+            lineTotal: true,
+            chargeCode: { select: { code: true, name: true } },
+          },
+        },
+      },
+    });
+    if (!ver) {
+      throw new NotFoundException(`QuotationVersion ${targetVersionId} not found`);
+    }
+
+    const dp = ver.currency?.decimalPlaces ?? 2;
+    const customerName =
+      q.customer?.name ?? q.enquiry.lead?.customerName ?? 'Customer';
+    const contactPerson =
+      q.customer?.contactPerson ?? q.enquiry.lead?.contactPerson ?? '';
+    const recipientEmail =
+      (q.customer?.email ?? q.enquiry.lead?.contactEmail)?.trim() || null;
+    const customerPhone =
+      q.customer?.phone ?? q.enquiry.lead?.contactPhone ?? '';
+
+    const pdfInput: CustomerQuotationPdfInput = {
+      quotationNo: q.quotationNo,
+      versionNo: ver.versionNo,
+      status: q.status,
+      quotationDate: ver.createdAt.toISOString().slice(0, 10),
+      validUntil: ver.validUntil.toISOString().slice(0, 10),
+      currencyCode: ver.currency?.code ?? 'USD',
+      customerName,
+      contactPerson,
+      customerEmail: recipientEmail ?? '',
+      customerPhone,
+      enquiryNo: q.enquiry.enquiryNo,
+      mode: q.enquiry.mode,
+      originPort: q.enquiry.originPort
+        ? `${q.enquiry.originPort.code} - ${q.enquiry.originPort.name}`
+        : (q.enquiry.lead?.origin ?? '-'),
+      destinationPort: q.enquiry.destinationPort
+        ? `${q.enquiry.destinationPort.code} - ${q.enquiry.destinationPort.name}`
+        : (q.enquiry.lead?.destination ?? '-'),
+      incoterm: q.enquiry.incoterm
+        ? `${q.enquiry.incoterm.code} - ${q.enquiry.incoterm.name}`
+        : '-',
+      cargoDescription:
+        q.enquiry.cargoDescription ?? q.enquiry.lead?.cargoDescription ?? '',
+      subtotal: Number(ver.subtotal).toFixed(dp),
+      taxTotal: Number(ver.taxTotal).toFixed(dp),
+      grandTotal: Number(ver.totalAmount).toFixed(dp),
+      lines: ver.lines.map((l) => ({
+        lineNo: l.lineNo,
+        chargeCode: l.chargeCode?.code ?? '',
+        description: l.description ?? l.chargeCode?.name ?? '',
+        quantity: Number(l.quantity).toFixed(2),
+        unitPrice: Number(l.unitPrice).toFixed(dp),
+        taxPercent:
+          l.taxPercentageSnapshot !== null
+            ? Number(l.taxPercentageSnapshot).toFixed(2)
+            : '0.00',
+        taxAmount: Number(l.taxAmount).toFixed(dp),
+        lineTotal: Number(l.lineTotal).toFixed(dp),
+      })),
+    };
+
+    return {
+      pdfInput,
+      recipientEmail,
+      recipientName: contactPerson || customerName,
+    };
   }
 
   async markWon(
@@ -985,10 +1272,17 @@ export class QuotationsService {
         );
       }
 
+      const resolvedCustomerId = await this.ensureCustomerForWonQuotation(
+        tx,
+        locked,
+        actorId,
+      );
+
       await tx.quotation.update({
         where: { id: quotationId },
         data: {
           status: QuotationStatus.WON,
+          customerId: resolvedCustomerId,
           ...(trimmedReason !== null ? { statusReason: trimmedReason } : {}),
         },
       });
@@ -996,9 +1290,14 @@ export class QuotationsService {
       await this.writeAuditLog(tx, actorId, 'QUOTATION_WON', {
         entityType: 'Quotation',
         entityId: quotationId,
-        before: { status: locked.status, statusReason: null },
+        before: {
+          status: locked.status,
+          customerId: locked.customer_id,
+          statusReason: null,
+        },
         after: {
           status: QuotationStatus.WON,
+          customerId: resolvedCustomerId,
           approvedVersionId: locked.approved_version_id,
           statusReason: trimmedReason,
         },
@@ -1009,6 +1308,208 @@ export class QuotationsService {
         select: QUOTATION_DETAIL_SELECT,
       });
     });
+  }
+
+  private async ensureCustomerForWonQuotation(
+    tx: Prisma.TransactionClient,
+    locked: LockedQuotationRow,
+    actorId: string,
+  ): Promise<string> {
+    const enquiryRows = await tx.$queryRaw<
+      Array<{
+        id: string;
+        customer_id: string | null;
+        lead_id: string | null;
+      }>
+    >`
+      SELECT id, customer_id, lead_id
+      FROM sales_enquiries
+      WHERE id = ${locked.enquiry_id}::uuid
+      FOR UPDATE
+    `;
+    const enquiry = enquiryRows[0];
+    if (!enquiry) {
+      throw new NotFoundException(`SalesEnquiry ${locked.enquiry_id} not found`);
+    }
+
+    let resolvedCustomerId = locked.customer_id ?? enquiry.customer_id ?? null;
+
+    if (!resolvedCustomerId) {
+      if (!enquiry.lead_id) {
+        throw new UnprocessableEntityException(
+          `Quotation ${locked.id} has no customerId and SalesEnquiry ${enquiry.id} has no linked Lead`,
+        );
+      }
+
+      const leadRows = await tx.$queryRaw<
+        Array<{
+          id: string;
+          customer_name: string;
+          contact_person: string | null;
+          contact_email: string | null;
+          contact_phone: string | null;
+          country_id: string;
+          state_id: string | null;
+          city_id: string | null;
+        }>
+      >`
+        SELECT
+          id,
+          customer_name,
+          contact_person,
+          contact_email,
+          contact_phone,
+          country_id,
+          state_id,
+          city_id
+        FROM leads
+        WHERE id = ${enquiry.lead_id}::uuid
+        FOR SHARE
+      `;
+      const lead = leadRows[0];
+      if (!lead) {
+        throw new NotFoundException(`Lead ${enquiry.lead_id} not found`);
+      }
+
+      await tx.$executeRaw`
+        SELECT pg_advisory_xact_lock(hashtext('customer_auto_create'))
+      `;
+
+      const trimmedEmail = lead.contact_email?.trim() || null;
+      const trimmedName = lead.customer_name.trim();
+
+      let matchedCustomer: { id: string; is_active: boolean } | undefined;
+      if (trimmedEmail) {
+        const byEmail = await tx.$queryRaw<
+          Array<{ id: string; is_active: boolean }>
+        >`
+          SELECT id, is_active
+          FROM customers
+          WHERE email IS NOT NULL
+            AND LOWER(TRIM(email)) = LOWER(${trimmedEmail})
+          ORDER BY is_active DESC, created_at ASC
+          LIMIT 1
+        `;
+        matchedCustomer = byEmail[0];
+      }
+
+      if (!matchedCustomer) {
+        const byName = await tx.$queryRaw<
+          Array<{ id: string; is_active: boolean }>
+        >`
+          SELECT id, is_active
+          FROM customers
+          WHERE LOWER(TRIM(name)) = LOWER(${trimmedName})
+            AND (
+              email IS NULL
+              OR TRIM(email) = ''
+              OR ${trimmedEmail ?? ''} = ''
+            )
+          ORDER BY is_active DESC, created_at ASC
+          LIMIT 1
+        `;
+        matchedCustomer = byName[0];
+      }
+
+      if (matchedCustomer) {
+        if (!matchedCustomer.is_active) {
+          throw new UnprocessableEntityException(
+            `Matched Customer ${matchedCustomer.id} is inactive`,
+          );
+        }
+        resolvedCustomerId = matchedCustomer.id;
+      } else {
+        const code = await this.allocateNextCustomerCode(tx);
+        const createdCustomer = await tx.customer.create({
+          data: {
+            code,
+            name: trimmedName,
+            contactPerson: lead.contact_person,
+            email: trimmedEmail,
+            phone: lead.contact_phone,
+            countryId: lead.country_id,
+            stateId: lead.state_id,
+            cityId: lead.city_id,
+            isActive: true,
+            createdById: actorId,
+          },
+          select: { id: true, code: true, name: true },
+        });
+        resolvedCustomerId = createdCustomer.id;
+
+        await tx.auditLog.create({
+          data: {
+            userId: actorId,
+            module: 'CUSTOMERS',
+            action: 'CUSTOMER_AUTO_CREATED_FROM_QUOTATION',
+            description: JSON.stringify({
+              entityType: 'Customer',
+              entityId: createdCustomer.id,
+              code: createdCustomer.code,
+              name: createdCustomer.name,
+              quotationId: locked.id,
+              enquiryId: enquiry.id,
+              leadId: lead.id,
+            }),
+          },
+        });
+      }
+    }
+
+    if (enquiry.customer_id !== resolvedCustomerId) {
+      await tx.salesEnquiry.update({
+        where: { id: enquiry.id },
+        data: { customerId: resolvedCustomerId },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId: actorId,
+          module: 'ENQUIRIES',
+          action: 'ENQUIRY_CUSTOMER_LINKED',
+          description: JSON.stringify({
+            entityType: 'SalesEnquiry',
+            entityId: enquiry.id,
+            before: { customerId: enquiry.customer_id },
+            after: { customerId: resolvedCustomerId },
+            quotationId: locked.id,
+          }),
+        },
+      });
+    }
+
+    return resolvedCustomerId;
+  }
+
+  private async allocateNextCustomerCode(
+    tx: Prisma.TransactionClient,
+  ): Promise<string> {
+    const year = new Date().getUTCFullYear();
+    const prefix = `CUS-${year}-`;
+    const rows = await tx.$queryRaw<Array<{ code: string }>>`
+      SELECT code
+      FROM customers
+      WHERE code LIKE ${`${prefix}%`}
+      ORDER BY code DESC
+      LIMIT 1
+    `;
+    let nextSeq = 1;
+    if (rows[0]?.code) {
+      const match = rows[0].code.match(/(\d+)$/);
+      if (match) {
+        nextSeq = Number.parseInt(match[1], 10) + 1;
+      }
+    }
+    while (true) {
+      const candidate = `${prefix}${String(nextSeq).padStart(4, '0')}`;
+      const exists = await tx.customer.findUnique({
+        where: { code: candidate },
+        select: { id: true },
+      });
+      if (!exists) {
+        return candidate;
+      }
+      nextSeq += 1;
+    }
   }
 
   async markLost(

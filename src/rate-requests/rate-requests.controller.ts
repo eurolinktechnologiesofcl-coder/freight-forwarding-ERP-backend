@@ -71,6 +71,16 @@ export class RateRequestsController {
     return this.rateRequestsService.retryEmailLog(id, logId, user.id);
   }
 
+  @Post(':id/recipients/:recipientId/resend')
+  @RequirePermissions('rate_requests.send')
+  resendToRecipient(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('recipientId', ParseUUIDPipe) recipientId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.rateRequestsService.resendToRecipient(id, recipientId, user.id);
+  }
+
   @Patch(':id/close')
   @RequirePermissions('rate_requests.update')
   closeRateRequest(

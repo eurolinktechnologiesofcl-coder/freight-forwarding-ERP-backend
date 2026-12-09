@@ -191,6 +191,28 @@ const RATE_REQUEST_DETAIL_SELECT = {
       agent: {
         select: { id: true, code: true, name: true, isActive: true },
       },
+      responses: {
+        orderBy: [{ receivedAt: 'desc' }, { id: 'asc' }],
+        select: {
+          id: true,
+          recipientId: true,
+          revisionNo: true,
+          totalQuotedAmount: true,
+          validUntil: true,
+          receivedAt: true,
+          currency: { select: { id: true, code: true, symbol: true } },
+          lines: {
+            orderBy: [{ id: 'asc' }],
+            select: {
+              id: true,
+              rateRequestItemId: true,
+              chargeCodeId: true,
+              amount: true,
+              isSelected: true,
+            },
+          },
+        },
+      },
     },
   },
   emailLogs: {
@@ -592,7 +614,13 @@ export class RateRequestsService {
       const full = await tx.vendorRateRequest.findUniqueOrThrow({
         where: { id },
         include: {
-          enquiry: { select: { enquiryNo: true } },
+          enquiry: {
+            select: {
+              enquiryNo: true,
+              cargoDescription: true,
+              lead: { select: { origin: true, destination: true } },
+            },
+          },
           originPort: { select: { code: true, name: true } },
           destinationPort: { select: { code: true, name: true } },
           items: {
@@ -672,36 +700,16 @@ export class RateRequestsService {
         );
       }
 
-      const itemsSummary = full.items
-        .map((item) => {
-          const containerLabel = item.containerType
-            ? ` (${item.containerType.code})`
-            : '';
-          const desc = item.description ? ` - ${item.description}` : '';
-          return `${item.lineNo}. ${item.chargeCode.code} ${item.chargeCode.name}${containerLabel} x ${item.quantity.toString()}${desc}`;
-        })
-        .join('\n');
-
       const claimedDispatches: ClaimedRateRequestDispatch[] = [];
       for (const recipient of full.recipients) {
         const normalizedEmail = recipient.recipientEmail.trim().toLowerCase();
         const recipientName =
           recipient.vendor?.name ?? recipient.agent?.name ?? normalizedEmail;
-        const vars = {
-          requestNo: full.requestNo,
-          enquiryNo: full.enquiry.enquiryNo,
-          mode: full.mode,
-          dueBy: full.dueBy ? full.dueBy.toISOString().slice(0, 10) : '',
-          originPortCode: full.originPort?.code ?? '',
-          originPortName: full.originPort?.name ?? '',
-          destinationPortCode: full.destinationPort?.code ?? '',
-          destinationPortName: full.destinationPort?.name ?? '',
-          notes: full.notes ?? '',
-          recipientEmail: normalizedEmail,
+        const vars = this.buildRateRequestEmailVars(
+          full,
           recipientName,
-          itemCount: full.items.length,
-          itemsSummary,
-        };
+          normalizedEmail,
+        );
 
         const log = await tx.vendorRateRequestEmailLog.create({
           data: {
@@ -859,7 +867,13 @@ export class RateRequestsService {
       const full = await tx.vendorRateRequest.findUniqueOrThrow({
         where: { id: rateRequestId },
         include: {
-          enquiry: { select: { enquiryNo: true } },
+          enquiry: {
+            select: {
+              enquiryNo: true,
+              cargoDescription: true,
+              lead: { select: { origin: true, destination: true } },
+            },
+          },
           originPort: { select: { code: true, name: true } },
           destinationPort: { select: { code: true, name: true } },
           items: {
@@ -872,36 +886,16 @@ export class RateRequestsService {
         },
       });
 
-      const itemsSummary = full.items
-        .map((item) => {
-          const containerLabel = item.containerType
-            ? ` (${item.containerType.code})`
-            : '';
-          const desc = item.description ? ` - ${item.description}` : '';
-          return `${item.lineNo}. ${item.chargeCode.code} ${item.chargeCode.name}${containerLabel} x ${item.quantity.toString()}${desc}`;
-        })
-        .join('\n');
-
       const recipientName =
         prevLog.recipient.vendor?.name ??
         prevLog.recipient.agent?.name ??
         prevLog.recipientEmail;
 
-      const vars = {
-        requestNo: full.requestNo,
-        enquiryNo: full.enquiry.enquiryNo,
-        mode: full.mode,
-        dueBy: full.dueBy ? full.dueBy.toISOString().slice(0, 10) : '',
-        originPortCode: full.originPort?.code ?? '',
-        originPortName: full.originPort?.name ?? '',
-        destinationPortCode: full.destinationPort?.code ?? '',
-        destinationPortName: full.destinationPort?.name ?? '',
-        notes: full.notes ?? '',
-        recipientEmail: prevLog.recipientEmail,
+      const vars = this.buildRateRequestEmailVars(
+        full,
         recipientName,
-        itemCount: full.items.length,
-        itemsSummary,
-      };
+        prevLog.recipientEmail,
+      );
 
       const newLog = await tx.vendorRateRequestEmailLog.create({
         data: {
@@ -943,6 +937,212 @@ export class RateRequestsService {
     return this.prisma.vendorRateRequestEmailLog.findUniqueOrThrow({
       where: { id: claim.logId },
     });
+  }
+
+  async resendToRecipient(
+    rateRequestId: string,
+    recipientId: string,
+    actorId: string,
+  ) {
+    const preRecipient = await this.prisma.vendorRateRequestRecipient.findFirst({
+      where: { id: recipientId, rateRequestId },
+      select: {
+        id: true,
+        vendorId: true,
+        agentId: true,
+        recipientEmail: true,
+      },
+    });
+    if (!preRecipient) {
+      throw new NotFoundException(
+        `Recipient ${recipientId} not found for rate request ${rateRequestId}`,
+      );
+    }
+
+    const claim = await this.prisma.$transaction(async (tx) => {
+      await this.lockAndValidateMasterRefs(tx, {
+        enquiryId: null,
+        requireOpenEnquiry: false,
+        portIds: [],
+        chargeCodeIds: [],
+        containerTypeIds: [],
+        vendorIds: [preRecipient.vendorId],
+        agentIds: [preRecipient.agentId],
+      });
+
+      const locked = await this.lockRateRequestForUpdate(tx, rateRequestId);
+      if (locked.status !== RateRequestStatus.SENT) {
+        throw new ConflictException(
+          `Can only resend emails for SENT VendorRateRequest records (current status: ${locked.status})`,
+        );
+      }
+
+      const recipient = await tx.vendorRateRequestRecipient.findFirst({
+        where: { id: recipientId, rateRequestId },
+        include: {
+          vendor: { select: { name: true } },
+          agent: { select: { name: true } },
+        },
+      });
+      if (!recipient) {
+        throw new NotFoundException(
+          `Recipient ${recipientId} not found for rate request ${rateRequestId}`,
+        );
+      }
+
+      const normalizedEmail = recipient.recipientEmail.trim().toLowerCase();
+      if (!isValidEmailAddress(normalizedEmail)) {
+        throw new UnprocessableEntityException(
+          `Invalid recipient email address ${recipient.recipientEmail}`,
+        );
+      }
+
+      if (recipient.agentId) {
+        await this.validateAgentRecipientEmails(tx, [
+          {
+            vendorId: null,
+            agentId: recipient.agentId,
+            recipientEmail: normalizedEmail,
+          },
+        ]);
+      }
+
+      const template = await tx.notificationTemplate.findFirst({
+        where: {
+          eventType: RATE_REQUEST_SEND_EVENT,
+          channel: NotificationChannel.EMAIL,
+          isActive: true,
+        },
+        orderBy: { updatedAt: 'desc' },
+      });
+      if (!template) {
+        throw new UnprocessableEntityException(
+          `Missing active NotificationTemplate for ${RATE_REQUEST_SEND_EVENT}`,
+        );
+      }
+
+      const full = await tx.vendorRateRequest.findUniqueOrThrow({
+        where: { id: rateRequestId },
+        include: {
+          enquiry: {
+            select: {
+              enquiryNo: true,
+              cargoDescription: true,
+              lead: { select: { origin: true, destination: true } },
+            },
+          },
+          originPort: { select: { code: true, name: true } },
+          destinationPort: { select: { code: true, name: true } },
+          items: {
+            orderBy: [{ lineNo: 'asc' }, { id: 'asc' }],
+            include: {
+              chargeCode: { select: { code: true, name: true } },
+              containerType: { select: { code: true, name: true } },
+            },
+          },
+        },
+      });
+
+      const recipientName =
+        recipient.vendor?.name ?? recipient.agent?.name ?? normalizedEmail;
+      const vars = this.buildRateRequestEmailVars(
+        full,
+        recipientName,
+        normalizedEmail,
+      );
+
+      const newLog = await tx.vendorRateRequestEmailLog.create({
+        data: {
+          rateRequestId,
+          recipientId: recipient.id,
+          vendorId: recipient.vendorId,
+          agentId: recipient.agentId,
+          notificationTemplateId: template.id,
+          recipientEmail: normalizedEmail,
+          deliveryStatus: NotificationDeliveryStatus.QUEUED,
+        },
+      });
+
+      await this.writeAuditLog(tx, actorId, 'RATE_REQUEST_EMAIL_RESENT', {
+        entityType: 'VendorRateRequestEmailLog',
+        entityId: newLog.id,
+        after: {
+          rateRequestId,
+          recipientId: recipient.id,
+          recipientEmail: normalizedEmail,
+        },
+      });
+
+      return {
+        logId: newLog.id,
+        recipientId: recipient.id,
+        recipientEmail: normalizedEmail,
+        subject: renderTemplateString(template.subjectTemplate, vars).slice(
+          0,
+          500,
+        ),
+        body: renderTemplateString(template.bodyTemplate, vars),
+      } satisfies ClaimedRateRequestDispatch;
+    });
+
+    await this.executeAndRecordDispatches(rateRequestId, [claim]);
+    return this.getRateRequestById(rateRequestId);
+  }
+
+  private buildRateRequestEmailVars(
+    full: {
+      requestNo: string;
+      mode: TransportMode;
+      dueBy: Date | null;
+      notes: string | null;
+      enquiry: {
+        enquiryNo: string;
+        cargoDescription?: string | null;
+        lead?: { origin: string; destination: string } | null;
+      };
+      originPort: { code: string; name: string } | null;
+      destinationPort: { code: string; name: string } | null;
+      items: Array<{
+        lineNo: number;
+        description: string | null;
+        quantity: Prisma.Decimal;
+        chargeCode: { code: string; name: string };
+        containerType: { code: string; name: string } | null;
+      }>;
+    },
+    recipientName: string,
+    recipientEmail: string,
+  ) {
+    const itemsSummary = full.items
+      .map((item) => {
+        const containerLabel = item.containerType
+          ? ` (${item.containerType.code})`
+          : '';
+        const desc = item.description ? ` - ${item.description}` : '';
+        return `${item.lineNo}. ${item.chargeCode.code} ${item.chargeCode.name}${containerLabel} x ${item.quantity.toString()}${desc}`;
+      })
+      .join('\n');
+
+    return {
+      requestNo: full.requestNo,
+      enquiryNo: full.enquiry.enquiryNo,
+      mode: full.mode,
+      dueBy: full.dueBy ? full.dueBy.toISOString().slice(0, 10) : '',
+      origin: full.enquiry.lead?.origin ?? full.originPort?.name ?? '',
+      destination:
+        full.enquiry.lead?.destination ?? full.destinationPort?.name ?? '',
+      originPortCode: full.originPort?.code ?? '',
+      originPortName: full.originPort?.name ?? '',
+      destinationPortCode: full.destinationPort?.code ?? '',
+      destinationPortName: full.destinationPort?.name ?? '',
+      cargoDescription: full.enquiry.cargoDescription ?? '',
+      notes: full.notes ?? '',
+      recipientEmail,
+      recipientName,
+      itemCount: full.items.length,
+      itemsSummary,
+      apexContactEmail: process.env.SMTP_FROM ?? 'Apex Global Freight ERP',
+    };
   }
 
   async closeRateRequest(
