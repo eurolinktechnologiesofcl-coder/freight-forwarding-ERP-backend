@@ -83,6 +83,10 @@ export class CreateLeaveRequestDto {
   @IsDateString()
   toDate!: string;
 
+  @IsOptional()
+  @IsBoolean()
+  isHalfDay?: boolean;
+
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() : value,
   )

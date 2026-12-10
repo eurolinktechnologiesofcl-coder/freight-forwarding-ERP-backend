@@ -78,9 +78,59 @@ export class AttendanceLeaveService {
       throw new NotFoundException(`Employee ${dto.employeeId} not found`);
     }
 
-    const workDate = new Date(dto.workDate);
+    const workDate = this.toUtcDateOnly(dto.workDate);
+    const today = this.getTodayUtcDateOnly();
+    if (workDate.getTime() < today.getTime()) {
+      throw new BadRequestException(
+        'Cannot record attendance for a past date',
+      );
+    }
+    if (workDate.getTime() > today.getTime()) {
+      throw new BadRequestException(
+        'Cannot record attendance for a future date',
+      );
+    }
 
     return this.prisma.$transaction(async (tx) => {
+      const overlappingLeave = await tx.leaveRequest.findFirst({
+        where: {
+          employeeId: dto.employeeId,
+          status: {
+            in: [
+              LeaveRequestStatus.PENDING_APPROVAL,
+              LeaveRequestStatus.APPROVED,
+            ],
+          },
+          fromDate: { lte: workDate },
+          toDate: { gte: workDate },
+        },
+        select: {
+          requestNumber: true,
+          status: true,
+          totalDays: true,
+        },
+      });
+      if (overlappingLeave) {
+        const isHalfDayLeave = Number(overlappingLeave.totalDays) === 0.5;
+        if (
+          isHalfDayLeave &&
+          dto.status === AttendanceStatus.PRESENT
+        ) {
+          throw new ConflictException(
+            `Cannot mark full-day PRESENT attendance on ${dto.workDate}: employee has a half-day leave request (${overlappingLeave.requestNumber}); mark HALF_DAY instead`,
+          );
+        }
+        if (
+          !isHalfDayLeave &&
+          dto.status !== AttendanceStatus.ON_LEAVE &&
+          dto.status !== AttendanceStatus.ABSENT
+        ) {
+          throw new ConflictException(
+            `Cannot mark ${dto.status} attendance on ${dto.workDate}: employee has a ${overlappingLeave.status} leave request (${overlappingLeave.requestNumber})`,
+          );
+        }
+      }
+
       const saved = await tx.attendanceRecord.upsert({
         where: {
           employeeId_workDate: {
@@ -249,10 +299,21 @@ export class AttendanceLeaveService {
   }
 
   async createLeaveRequest(dto: CreateLeaveRequestDto, actorId: string) {
-    const from = new Date(dto.fromDate);
-    const to = new Date(dto.toDate);
+    const from = this.toUtcDateOnly(dto.fromDate);
+    const to = this.toUtcDateOnly(dto.toDate);
+    const today = this.getTodayUtcDateOnly();
+    if (from.getTime() < today.getTime()) {
+      throw new BadRequestException('Leave fromDate cannot be in the past');
+    }
     if (to < from) {
       throw new BadRequestException('toDate must be on or after fromDate');
+    }
+
+    const isHalfDay = dto.isHalfDay === true;
+    if (isHalfDay && from.getTime() !== to.getTime()) {
+      throw new BadRequestException(
+        'Half-day leave must be for a single date (fromDate must equal toDate)',
+      );
     }
 
     const [employee, leaveType] = await Promise.all([
@@ -272,10 +333,60 @@ export class AttendanceLeaveService {
       throw new NotFoundException(`Leave type ${dto.leaveTypeId} not found`);
     }
 
-    const totalDays =
-      Math.floor((to.getTime() - from.getTime()) / (1000 * 60 * 60 * 24)) + 1;
+    const totalDays = isHalfDay
+      ? 0.5
+      : Math.floor((to.getTime() - from.getTime()) / (1000 * 60 * 60 * 24)) + 1;
 
     return this.prisma.$transaction(async (tx) => {
+      const overlappingLeave = await tx.leaveRequest.findFirst({
+        where: {
+          employeeId: dto.employeeId,
+          status: {
+            in: [
+              LeaveRequestStatus.PENDING_APPROVAL,
+              LeaveRequestStatus.APPROVED,
+            ],
+          },
+          fromDate: { lte: to },
+          toDate: { gte: from },
+        },
+        select: { requestNumber: true, status: true },
+      });
+      if (overlappingLeave) {
+        throw new ConflictException(
+          `Employee already has an overlapping ${overlappingLeave.status} leave request (${overlappingLeave.requestNumber})`,
+        );
+      }
+
+      const conflictingAttendance = await tx.attendanceRecord.findFirst({
+        where: {
+          employeeId: dto.employeeId,
+          workDate: { gte: from, lte: to },
+          status: {
+            in: [AttendanceStatus.PRESENT, AttendanceStatus.HALF_DAY],
+          },
+        },
+        select: { workDate: true, status: true },
+      });
+      if (conflictingAttendance) {
+        const dateStr = conflictingAttendance.workDate
+          .toISOString()
+          .slice(0, 10);
+        if (conflictingAttendance.status === AttendanceStatus.PRESENT) {
+          throw new ConflictException(
+            `Cannot apply for leave on ${dateStr}: employee is already marked PRESENT`,
+          );
+        }
+        if (
+          conflictingAttendance.status === AttendanceStatus.HALF_DAY &&
+          !isHalfDay
+        ) {
+          throw new ConflictException(
+            `Employee is marked HALF_DAY on ${dateStr}; only a half-day leave (0.5 day) is allowed`,
+          );
+        }
+      }
+
       const count = await tx.leaveRequest.count();
       const requestNumber = `LVR-${String(count + 1).padStart(5, '0')}`;
 
@@ -348,7 +459,11 @@ export class AttendanceLeaveService {
         },
       });
 
-      // Mark attendance ON_LEAVE for each day in [fromDate, toDate]
+      // Mark attendance ON_LEAVE (or HALF_DAY for 0.5-day leaves) for each day in [fromDate, toDate]
+      const isHalfDayLeave = Number(existing.totalDays) === 0.5;
+      const targetStatus = isHalfDayLeave
+        ? AttendanceStatus.HALF_DAY
+        : AttendanceStatus.ON_LEAVE;
       const cursor = new Date(existing.fromDate);
       while (cursor <= existing.toDate) {
         const workDate = new Date(cursor);
@@ -362,12 +477,12 @@ export class AttendanceLeaveService {
           create: {
             employeeId: existing.employeeId,
             workDate,
-            status: AttendanceStatus.ON_LEAVE,
-            remarks: `Approved leave ${existing.requestNumber}`,
+            status: targetStatus,
+            remarks: `Approved ${isHalfDayLeave ? 'half-day ' : ''}leave ${existing.requestNumber}`,
           },
           update: {
-            status: AttendanceStatus.ON_LEAVE,
-            remarks: `Approved leave ${existing.requestNumber}`,
+            status: targetStatus,
+            remarks: `Approved ${isHalfDayLeave ? 'half-day ' : ''}leave ${existing.requestNumber}`,
           },
         });
         cursor.setUTCDate(cursor.getUTCDate() + 1);
@@ -431,5 +546,20 @@ export class AttendanceLeaveService {
 
       return updated;
     });
+  }
+
+  private toUtcDateOnly(value: string | Date): Date {
+    const d = value instanceof Date ? value : new Date(value);
+    if (Number.isNaN(d.getTime())) {
+      throw new BadRequestException('Invalid date');
+    }
+    return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  }
+
+  private getTodayUtcDateOnly(): Date {
+    const now = new Date();
+    return new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
+    );
   }
 }
