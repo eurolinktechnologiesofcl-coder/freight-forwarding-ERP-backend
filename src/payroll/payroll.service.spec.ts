@@ -111,6 +111,14 @@ describe('PayrollService (HRP-04 to HRP-08)', () => {
     );
 
     expect(run.runNumber).toBe('PAY-202612');
+    expect(prismaMock.salaryStructure.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          isActive: true,
+          effectiveFrom: { lte: new Date('2026-12-31T00:00:00.000Z') },
+        }),
+      }),
+    );
     expect(Number(run.totalGross)).toBe(4500);
     expect(Number(run.totalDeductions)).toBe(750);
     expect(Number(run.totalNet)).toBe(3750);

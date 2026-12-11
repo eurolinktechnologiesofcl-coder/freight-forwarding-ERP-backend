@@ -412,13 +412,25 @@ export class PayrollService {
       );
     }
 
-    const structures = await this.prisma.salaryStructure.findMany({
-      where: { isActive: true, employee: { isActive: true } },
+    const periodEnd = new Date(Date.UTC(dto.year, dto.month, 0));
+    const candidateStructures = await this.prisma.salaryStructure.findMany({
+      where: {
+        isActive: true,
+        effectiveFrom: { lte: periodEnd },
+        employee: { isActive: true },
+      },
       include: { employee: { select: { id: true, employeeCode: true } } },
+      orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
+    });
+    const seenEmployees = new Set<string>();
+    const structures = candidateStructures.filter((s) => {
+      if (seenEmployees.has(s.employeeId)) return false;
+      seenEmployees.add(s.employeeId);
+      return true;
     });
     if (structures.length === 0) {
       throw new UnprocessableEntityException(
-        'No active employees with configured salary structures found',
+        `No active employees with salary structures effective on or before ${periodEnd.toISOString().slice(0, 10)}`,
       );
     }
 
