@@ -53,12 +53,7 @@ export class AuthController {
   @Get('me')
   @AllowAuthenticated()
   @UseGuards(JwtAuthGuard)
-  getProfile(@CurrentUser() user: AuthenticatedUser): AuthenticatedUser {
-    return {
-      id: user.id,
-      name: user.name,
-      email: user.email,
-      roles: user.roles,
-    };
+  getProfile(@CurrentUser() user: AuthenticatedUser) {
+    return this.authService.getProfile(user);
   }
 }

@@ -306,6 +306,57 @@ export class AuthService {
     return { message: 'Logged out successfully' };
   }
 
+  async getProfile(user: {
+    id: string;
+    name: string;
+    email: string;
+    roles: string[];
+  }): Promise<{
+    id: string;
+    name: string;
+    email: string;
+    roles: string[];
+    permissions: string[];
+  }> {
+    const userRecord = await this.prisma.user.findUnique({
+      where: { id: user.id },
+      select: {
+        userRoles: {
+          select: {
+            role: {
+              select: {
+                rolePermissions: {
+                  select: {
+                    permission: {
+                      select: { name: true },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const effectivePermissions = new Set<string>();
+    for (const userRole of userRecord?.userRoles ?? []) {
+      for (const rolePermission of userRole.role?.rolePermissions ?? []) {
+        if (rolePermission.permission?.name) {
+          effectivePermissions.add(rolePermission.permission.name);
+        }
+      }
+    }
+
+    return {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      roles: user.roles,
+      permissions: Array.from(effectivePermissions).sort(),
+    };
+  }
+
   private generateRawRefreshToken(): string {
     return crypto.randomBytes(48).toString('base64url');
   }

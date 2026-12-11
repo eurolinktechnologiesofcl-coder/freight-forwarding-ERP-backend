@@ -128,6 +128,7 @@ describe('AuthController (GET /auth/me)', () => {
       name: 'Alice Forwarder',
       email: 'alice@example.com',
       roles: ['System Administrator'],
+      permissions: [],
     });
     expect(response.body.passwordHash).toBeUndefined();
   });
