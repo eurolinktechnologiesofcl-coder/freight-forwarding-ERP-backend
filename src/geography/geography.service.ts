@@ -212,7 +212,7 @@ export class GeographyService {
         activeCustomers,
         activeVendors,
         activeChecklistRules,
-        activeAgentCoverages,
+        activeVendorCoverages,
       ] = await Promise.all([
         tx.state.count({ where: { countryId: id, isActive: true } }),
         tx.port.count({ where: { countryId: id, isActive: true } }),
@@ -222,8 +222,8 @@ export class GeographyService {
         tx.documentChecklistRule.count({
           where: { destinationCountryId: id, isActive: true },
         }),
-        tx.agentCoverage.count({
-          where: { countryId: id, isActive: true, agent: { isActive: true } },
+        tx.vendorCoverage.count({
+          where: { countryId: id, isActive: true, vendor: { isActive: true } },
         }),
       ]);
 
@@ -234,10 +234,10 @@ export class GeographyService {
         activeCustomers > 0 ||
         activeVendors > 0 ||
         activeChecklistRules > 0 ||
-        activeAgentCoverages > 0
+        activeVendorCoverages > 0
       ) {
         throw new ConflictException(
-          'Cannot deactivate country with active dependent states, ports, branches, customers, vendors, checklist rules, or agent coverages',
+          'Cannot deactivate country with active dependent states, ports, branches, customers, vendors, checklist rules, or vendor coverages',
         );
       }
 
@@ -414,13 +414,13 @@ export class GeographyService {
         activeCities,
         activeCustomers,
         activeVendors,
-        activeAgentCoverages,
+        activeVendorCoverages,
       ] = await Promise.all([
         tx.city.count({ where: { stateId: id, isActive: true } }),
         tx.customer.count({ where: { stateId: id, isActive: true } }),
         tx.vendor.count({ where: { stateId: id, isActive: true } }),
-        tx.agentCoverage.count({
-          where: { stateId: id, isActive: true, agent: { isActive: true } },
+        tx.vendorCoverage.count({
+          where: { stateId: id, isActive: true, vendor: { isActive: true } },
         }),
       ]);
 
@@ -428,10 +428,10 @@ export class GeographyService {
         activeCities > 0 ||
         activeCustomers > 0 ||
         activeVendors > 0 ||
-        activeAgentCoverages > 0
+        activeVendorCoverages > 0
       ) {
         throw new ConflictException(
-          'Cannot deactivate state with active dependent cities, customers, vendors, or agent coverages',
+          'Cannot deactivate state with active dependent cities, customers, vendors, or vendor coverages',
         );
       }
 
@@ -595,14 +595,14 @@ export class GeographyService {
         activePorts,
         activeCustomers,
         activeVendors,
-        activeAgentCoverages,
+        activeVendorCoverages,
       ] = await Promise.all([
         tx.branch.count({ where: { cityId: id, isActive: true } }),
         tx.port.count({ where: { cityId: id, isActive: true } }),
         tx.customer.count({ where: { cityId: id, isActive: true } }),
         tx.vendor.count({ where: { cityId: id, isActive: true } }),
-        tx.agentCoverage.count({
-          where: { cityId: id, isActive: true, agent: { isActive: true } },
+        tx.vendorCoverage.count({
+          where: { cityId: id, isActive: true, vendor: { isActive: true } },
         }),
       ]);
 
@@ -611,10 +611,10 @@ export class GeographyService {
         activePorts > 0 ||
         activeCustomers > 0 ||
         activeVendors > 0 ||
-        activeAgentCoverages > 0
+        activeVendorCoverages > 0
       ) {
         throw new ConflictException(
-          'Cannot deactivate city with active dependent branches, ports, customers, vendors, or agent coverages',
+          'Cannot deactivate city with active dependent branches, ports, customers, vendors, or vendor coverages',
         );
       }
 

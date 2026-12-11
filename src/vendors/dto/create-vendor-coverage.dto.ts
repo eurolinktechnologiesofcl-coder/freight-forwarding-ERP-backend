@@ -1,9 +1,8 @@
 import { IsOptional, IsUUID } from 'class-validator';
 
-export class UpdateAgentCoverageDto {
-  @IsOptional()
+export class CreateVendorCoverageDto {
   @IsUUID()
-  countryId?: string;
+  countryId!: string;
 
   @IsOptional()
   @IsUUID()

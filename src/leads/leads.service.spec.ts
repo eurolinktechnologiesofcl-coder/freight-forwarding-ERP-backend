@@ -31,7 +31,7 @@ describe('LeadsService', () => {
       create: ReturnType<typeof vi.fn>;
       update: ReturnType<typeof vi.fn>;
     };
-    agent: { findMany: ReturnType<typeof vi.fn> };
+    vendor: { findMany: ReturnType<typeof vi.fn> };
     notificationTemplate: {
       findFirst: ReturnType<typeof vi.fn>;
     };
@@ -56,7 +56,7 @@ describe('LeadsService', () => {
       findMany: ReturnType<typeof vi.fn>;
       count: ReturnType<typeof vi.fn>;
     };
-    agent: { findMany: ReturnType<typeof vi.fn> };
+    vendor: { findMany: ReturnType<typeof vi.fn> };
     leadEmailLog: {
       findMany: ReturnType<typeof vi.fn>;
       findUniqueOrThrow: ReturnType<typeof vi.fn>;
@@ -75,7 +75,7 @@ describe('LeadsService', () => {
         create: vi.fn(),
         update: vi.fn(),
       },
-      agent: { findMany: vi.fn().mockResolvedValue([]) },
+      vendor: { findMany: vi.fn().mockResolvedValue([]) },
       notificationTemplate: { findFirst: vi.fn().mockResolvedValue(null) },
       leadEmailLog: {
         create: vi.fn(),
@@ -100,7 +100,7 @@ describe('LeadsService', () => {
         findMany: vi.fn().mockResolvedValue([]),
         count: vi.fn().mockResolvedValue(0),
       },
-      agent: { findMany: vi.fn().mockResolvedValue([]) },
+      vendor: { findMany: vi.fn().mockResolvedValue([]) },
       leadEmailLog: {
         findMany: vi.fn().mockResolvedValue([]),
         findUniqueOrThrow: vi.fn(),
@@ -150,12 +150,13 @@ describe('LeadsService', () => {
       status: LeadStatus.NEW,
     };
     txMock.lead.create.mockResolvedValueOnce(createdLead);
-    txMock.agent.findMany.mockResolvedValueOnce([
+    txMock.vendor.findMany.mockResolvedValueOnce([
       {
         id: agentId,
         code: 'AGT-1',
         name: 'Agent 1',
         companyName: null,
+        email: null,
         emails: [
           { email: 'Ops@Agent.TEST' },
           { email: 'ops@agent.test' },
@@ -227,7 +228,7 @@ describe('LeadsService', () => {
       status: LeadStatus.NEW,
     };
     txMock.lead.create.mockResolvedValueOnce(createdLead);
-    txMock.agent.findMany.mockResolvedValueOnce([]);
+    txMock.vendor.findMany.mockResolvedValueOnce([]);
     txMock.systemSetting.findUnique.mockResolvedValueOnce(null);
     prismaMock.lead.findUnique.mockResolvedValueOnce({
       ...createdLead,

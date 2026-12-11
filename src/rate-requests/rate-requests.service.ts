@@ -55,7 +55,7 @@ interface LockedVendorRow {
   email: string | null;
 }
 
-interface LockedAgentEmailRow {
+interface LockedVendorEmailRow {
   id: string;
   email: string;
   is_active: boolean;
@@ -181,14 +181,10 @@ const RATE_REQUEST_DETAIL_SELECT = {
     select: {
       id: true,
       vendorId: true,
-      agentId: true,
       recipientEmail: true,
       sentAt: true,
       createdAt: true,
       vendor: {
-        select: { id: true, code: true, name: true, isActive: true },
-      },
-      agent: {
         select: { id: true, code: true, name: true, isActive: true },
       },
       responses: {
@@ -222,7 +218,6 @@ const RATE_REQUEST_DETAIL_SELECT = {
       rateRequestId: true,
       recipientId: true,
       vendorId: true,
-      agentId: true,
       notificationTemplateId: true,
       recipientEmail: true,
       deliveryStatus: true,
@@ -260,11 +255,13 @@ export class RateRequestsService {
           chargeCodeIds: items.map((i) => i.chargeCodeId),
           containerTypeIds: items.map((i) => i.containerTypeId),
           vendorIds: normalizedRecipients.map((r) => r.vendorId),
-          agentIds: normalizedRecipients.map((r) => r.agentId),
         });
 
-        this.validateVendorRecipientEmails(lockedVendors, normalizedRecipients);
-        await this.validateAgentRecipientEmails(tx, normalizedRecipients);
+        await this.validateVendorRecipientEmails(
+          tx,
+          lockedVendors,
+          normalizedRecipients,
+        );
 
         const duplicateNo = await tx.vendorRateRequest.findUnique({
           where: { requestNo },
@@ -305,7 +302,6 @@ export class RateRequestsService {
                   recipients: {
                     create: normalizedRecipients.map((r) => ({
                       vendorId: r.vendorId,
-                      agentId: r.agentId,
                       recipientEmail: r.recipientEmail,
                     })),
                   },
@@ -437,12 +433,14 @@ export class RateRequestsService {
         chargeCodeIds: (dto.items ?? []).map((i) => i.chargeCodeId),
         containerTypeIds: (dto.items ?? []).map((i) => i.containerTypeId),
         vendorIds: (normalizedRecipients ?? []).map((r) => r.vendorId),
-        agentIds: (normalizedRecipients ?? []).map((r) => r.agentId),
       });
 
       if (normalizedRecipients) {
-        this.validateVendorRecipientEmails(lockedVendors, normalizedRecipients);
-        await this.validateAgentRecipientEmails(tx, normalizedRecipients);
+        await this.validateVendorRecipientEmails(
+          tx,
+          lockedVendors,
+          normalizedRecipients,
+        );
       }
 
       const locked = await this.lockRateRequestForUpdate(tx, id);
@@ -539,7 +537,6 @@ export class RateRequestsService {
             data: normalizedRecipients.map((r) => ({
               rateRequestId: id,
               vendorId: r.vendorId,
-              agentId: r.agentId,
               recipientEmail: r.recipientEmail,
             })),
           });
@@ -585,7 +582,7 @@ export class RateRequestsService {
           select: { chargeCodeId: true, containerTypeId: true },
         },
         recipients: {
-          select: { vendorId: true, agentId: true },
+          select: { vendorId: true },
         },
       },
     });
@@ -601,7 +598,6 @@ export class RateRequestsService {
         chargeCodeIds: preRead.items.map((i) => i.chargeCodeId),
         containerTypeIds: preRead.items.map((i) => i.containerTypeId),
         vendorIds: preRead.recipients.map((r) => r.vendorId),
-        agentIds: preRead.recipients.map((r) => r.agentId),
       });
 
       const locked = await this.lockRateRequestForUpdate(tx, id);
@@ -634,7 +630,6 @@ export class RateRequestsService {
             orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
             include: {
               vendor: { select: { id: true, name: true, isActive: true } },
-              agent: { select: { id: true, name: true, isActive: true } },
             },
           },
         },
@@ -659,7 +654,6 @@ export class RateRequestsService {
         chargeCodeIds: full.items.map((i) => i.chargeCodeId),
         containerTypeIds: full.items.map((i) => i.containerTypeId),
         vendorIds: full.recipients.map((r) => r.vendorId),
-        agentIds: full.recipients.map((r) => r.agentId),
       });
 
       for (const r of full.recipients) {
@@ -668,23 +662,22 @@ export class RateRequestsService {
             `Invalid recipient email address ${r.recipientEmail}`,
           );
         }
-        if ((r.vendorId && r.agentId) || (!r.vendorId && !r.agentId)) {
+        if (!r.vendorId) {
           throw new UnprocessableEntityException(
-            `Recipient ${r.id} must reference exactly one of vendorId or agentId`,
+            `Recipient ${r.id} must reference a vendorId`,
           );
         }
       }
 
       const normalizedSendRecipients = full.recipients.map((r) => ({
         vendorId: r.vendorId,
-        agentId: r.agentId,
         recipientEmail: r.recipientEmail.trim().toLowerCase(),
       }));
-      this.validateVendorRecipientEmails(
+      await this.validateVendorRecipientEmails(
+        tx,
         lockedVendors,
         normalizedSendRecipients,
       );
-      await this.validateAgentRecipientEmails(tx, normalizedSendRecipients);
 
       const template = await tx.notificationTemplate.findFirst({
         where: {
@@ -703,8 +696,7 @@ export class RateRequestsService {
       const claimedDispatches: ClaimedRateRequestDispatch[] = [];
       for (const recipient of full.recipients) {
         const normalizedEmail = recipient.recipientEmail.trim().toLowerCase();
-        const recipientName =
-          recipient.vendor?.name ?? recipient.agent?.name ?? normalizedEmail;
+        const recipientName = recipient.vendor?.name ?? normalizedEmail;
         const vars = this.buildRateRequestEmailVars(
           full,
           recipientName,
@@ -716,7 +708,6 @@ export class RateRequestsService {
             rateRequestId: full.id,
             recipientId: recipient.id,
             vendorId: recipient.vendorId,
-            agentId: recipient.agentId,
             notificationTemplateId: template.id,
             recipientEmail: normalizedEmail,
             deliveryStatus: NotificationDeliveryStatus.QUEUED,
@@ -763,7 +754,6 @@ export class RateRequestsService {
       select: {
         id: true,
         vendorId: true,
-        agentId: true,
         recipientEmail: true,
       },
     });
@@ -781,7 +771,6 @@ export class RateRequestsService {
         chargeCodeIds: [],
         containerTypeIds: [],
         vendorIds: [preLog.vendorId],
-        agentIds: [preLog.agentId],
       });
 
       const locked = await this.lockRateRequestForUpdate(tx, rateRequestId);
@@ -797,7 +786,6 @@ export class RateRequestsService {
           recipient: {
             include: {
               vendor: { select: { name: true } },
-              agent: { select: { name: true } },
             },
           },
         },
@@ -840,16 +828,6 @@ export class RateRequestsService {
         );
       }
 
-      if (prevLog.agentId) {
-        await this.validateAgentRecipientEmails(tx, [
-          {
-            vendorId: null,
-            agentId: prevLog.agentId,
-            recipientEmail: prevLog.recipientEmail.trim().toLowerCase(),
-          },
-        ]);
-      }
-
       const template = await tx.notificationTemplate.findFirst({
         where: {
           eventType: RATE_REQUEST_SEND_EVENT,
@@ -887,9 +865,7 @@ export class RateRequestsService {
       });
 
       const recipientName =
-        prevLog.recipient.vendor?.name ??
-        prevLog.recipient.agent?.name ??
-        prevLog.recipientEmail;
+        prevLog.recipient.vendor?.name ?? prevLog.recipientEmail;
 
       const vars = this.buildRateRequestEmailVars(
         full,
@@ -902,7 +878,6 @@ export class RateRequestsService {
           rateRequestId,
           recipientId: prevLog.recipientId,
           vendorId: prevLog.vendorId,
-          agentId: prevLog.agentId,
           notificationTemplateId: template.id,
           recipientEmail: prevLog.recipientEmail,
           deliveryStatus: NotificationDeliveryStatus.QUEUED,
@@ -949,7 +924,6 @@ export class RateRequestsService {
       select: {
         id: true,
         vendorId: true,
-        agentId: true,
         recipientEmail: true,
       },
     });
@@ -967,7 +941,6 @@ export class RateRequestsService {
         chargeCodeIds: [],
         containerTypeIds: [],
         vendorIds: [preRecipient.vendorId],
-        agentIds: [preRecipient.agentId],
       });
 
       const locked = await this.lockRateRequestForUpdate(tx, rateRequestId);
@@ -981,7 +954,6 @@ export class RateRequestsService {
         where: { id: recipientId, rateRequestId },
         include: {
           vendor: { select: { name: true } },
-          agent: { select: { name: true } },
         },
       });
       if (!recipient) {
@@ -995,16 +967,6 @@ export class RateRequestsService {
         throw new UnprocessableEntityException(
           `Invalid recipient email address ${recipient.recipientEmail}`,
         );
-      }
-
-      if (recipient.agentId) {
-        await this.validateAgentRecipientEmails(tx, [
-          {
-            vendorId: null,
-            agentId: recipient.agentId,
-            recipientEmail: normalizedEmail,
-          },
-        ]);
       }
 
       const template = await tx.notificationTemplate.findFirst({
@@ -1043,8 +1005,7 @@ export class RateRequestsService {
         },
       });
 
-      const recipientName =
-        recipient.vendor?.name ?? recipient.agent?.name ?? normalizedEmail;
+      const recipientName = recipient.vendor?.name ?? normalizedEmail;
       const vars = this.buildRateRequestEmailVars(
         full,
         recipientName,
@@ -1056,7 +1017,6 @@ export class RateRequestsService {
           rateRequestId,
           recipientId: recipient.id,
           vendorId: recipient.vendorId,
-          agentId: recipient.agentId,
           notificationTemplateId: template.id,
           recipientEmail: normalizedEmail,
           deliveryStatus: NotificationDeliveryStatus.QUEUED,
@@ -1298,22 +1258,18 @@ export class RateRequestsService {
     recipients: RateRequestRecipientInputDto[],
   ): Array<{
     vendorId: string | null;
-    agentId: string | null;
     recipientEmail: string;
   }> {
     const seen = new Set<string>();
     const normalized: Array<{
       vendorId: string | null;
-      agentId: string | null;
       recipientEmail: string;
     }> = [];
 
     for (const r of recipients) {
-      const hasVendor = Boolean(r.vendorId);
-      const hasAgent = Boolean(r.agentId);
-      if (hasVendor === hasAgent) {
+      if (!r.vendorId) {
         throw new BadRequestException(
-          'Each recipient must specify exactly one of vendorId or agentId',
+          'Each recipient must specify a vendorId',
         );
       }
 
@@ -1322,19 +1278,16 @@ export class RateRequestsService {
         throw new BadRequestException(`Invalid recipient email: ${email}`);
       }
 
-      const key = r.vendorId
-        ? `VENDOR:${r.vendorId}:${email}`
-        : `AGENT:${r.agentId}:${email}`;
+      const key = `VENDOR:${r.vendorId}:${email}`;
       if (seen.has(key)) {
         throw new ConflictException(
-          `Duplicate recipient ${email} for the same party in VendorRateRequest`,
+          `Duplicate recipient ${email} for the same vendor in VendorRateRequest`,
         );
       }
       seen.add(key);
 
       normalized.push({
-        vendorId: r.vendorId ?? null,
-        agentId: r.agentId ?? null,
+        vendorId: r.vendorId,
         recipientEmail: email,
       });
     }
@@ -1351,11 +1304,10 @@ export class RateRequestsService {
       chargeCodeIds: Array<string | null | undefined>;
       containerTypeIds: Array<string | null | undefined>;
       vendorIds: Array<string | null | undefined>;
-      agentIds: Array<string | null | undefined>;
     },
   ) {
     // Canonical lock order:
-    // SalesEnquiry -> Ports -> ChargeCodes -> ContainerTypes -> Vendors -> Agents (all FOR SHARE)
+    // SalesEnquiry -> Ports -> ChargeCodes -> ContainerTypes -> Vendors (all FOR SHARE)
     if (refs.enquiryId) {
       const enqRows = await tx.$queryRaw<LockedEnquiryStatusRow[]>`
         SELECT id, status, enquiry_no
@@ -1445,29 +1397,14 @@ export class RateRequestsService {
       lockedVendors.set(vendorId, rows[0]);
     }
 
-    const sortedAgents = Array.from(
-      new Set(refs.agentIds.filter((v): v is string => Boolean(v))),
-    ).sort();
-    for (const agentId of sortedAgents) {
-      const rows = await tx.$queryRaw<LockedActiveRow[]>`
-        SELECT id, is_active FROM agents WHERE id = ${agentId}::uuid FOR SHARE
-      `;
-      if (rows.length === 0) {
-        throw new NotFoundException(`Agent ${agentId} not found`);
-      }
-      if (!rows[0].is_active) {
-        throw new UnprocessableEntityException(`Agent ${agentId} is inactive`);
-      }
-    }
-
     return { lockedVendors };
   }
 
-  private validateVendorRecipientEmails(
+  private async validateVendorRecipientEmails(
+    tx: Prisma.TransactionClient,
     lockedVendors: Map<string, LockedVendorRow>,
     recipients: Array<{
       vendorId: string | null;
-      agentId: string | null;
       recipientEmail: string;
     }>,
   ) {
@@ -1475,44 +1412,31 @@ export class RateRequestsService {
       if (!r.vendorId) continue;
       const vendor = lockedVendors.get(r.vendorId);
       const normalizedVendorEmail = vendor?.email?.trim().toLowerCase() ?? '';
-      if (!normalizedVendorEmail || !isValidEmailAddress(normalizedVendorEmail)) {
-        throw new UnprocessableEntityException(
-          `Vendor ${r.vendorId} does not have a valid registered email address`,
-        );
-      }
       const normalizedRecipientEmail = r.recipientEmail.trim().toLowerCase();
-      if (normalizedVendorEmail !== normalizedRecipientEmail) {
-        throw new UnprocessableEntityException(
-          `Recipient email ${normalizedRecipientEmail} does not match registered email for Vendor ${r.vendorId}`,
-        );
-      }
-    }
-  }
 
-  private async validateAgentRecipientEmails(
-    tx: Prisma.TransactionClient,
-    recipients: Array<{
-      vendorId: string | null;
-      agentId: string | null;
-      recipientEmail: string;
-    }>,
-  ) {
-    for (const r of recipients) {
-      if (!r.agentId) continue;
-      const normalizedEmail = r.recipientEmail.trim().toLowerCase();
-      const rows = await tx.$queryRaw<LockedAgentEmailRow[]>`
+      if (
+        normalizedVendorEmail &&
+        isValidEmailAddress(normalizedVendorEmail) &&
+        normalizedVendorEmail === normalizedRecipientEmail
+      ) {
+        continue;
+      }
+
+      const rows = await tx.$queryRaw<LockedVendorEmailRow[]>`
         SELECT id, email, is_active
-        FROM agent_emails
-        WHERE agent_id = ${r.agentId}::uuid
-          AND LOWER(BTRIM(email)) = ${normalizedEmail}
+        FROM vendor_emails
+        WHERE vendor_id = ${r.vendorId}::uuid
+          AND LOWER(BTRIM(email)) = ${normalizedRecipientEmail}
         ORDER BY is_active DESC, id ASC
         FOR SHARE
       `;
-      if (!rows.some((row) => row.is_active)) {
-        throw new UnprocessableEntityException(
-          `Agent ${r.agentId} does not have an active email matching ${normalizedEmail}`,
-        );
+      if (rows.some((row) => row.is_active)) {
+        continue;
       }
+
+      throw new UnprocessableEntityException(
+        `Vendor ${r.vendorId} does not have an active registered email matching ${normalizedRecipientEmail}`,
+      );
     }
   }
 

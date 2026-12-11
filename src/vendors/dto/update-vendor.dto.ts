@@ -32,6 +32,14 @@ export class UpdateVendorDto {
   name?: string;
 
   @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
+  @MaxLength(200)
+  companyName?: string | null;
+
+  @IsOptional()
   @IsEnum(VendorType)
   vendorType?: VendorType;
 
@@ -65,6 +73,13 @@ export class UpdateVendorDto {
   )
   @IsString()
   address?: string | null;
+
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
+  notes?: string | null;
 
   @IsOptional()
   @IsUUID()

@@ -13,11 +13,6 @@ export class RateRequestRecipientInputDto {
   @IsUUID()
   vendorId?: string | null;
 
-  @IsOptional()
-  @ValidateIf((_, value: unknown) => value !== null)
-  @IsUUID()
-  agentId?: string | null;
-
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim().toLowerCase() : value,
   )

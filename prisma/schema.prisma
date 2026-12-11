@@ -54,7 +54,6 @@ model User {
   updatedCreditProfiles        CustomerCreditProfile[]  @relation("CreditProfileUpdatedBy")
   createdVendors               Vendor[]                 @relation("VendorCreatedBy")
   createdVendorRateCards       VendorRateCard[]         @relation("VendorRateCardCreatedBy")
-  createdAgents                Agent[]                  @relation("AgentCreatedBy")
   assignedLeads                Lead[]                   @relation("LeadAssignedTo")
   createdLeads                 Lead[]                   @relation("LeadCreatedBy")
   leadEmailAlerts              LeadEmailLog[]           @relation("LeadEmailInternalUser")
@@ -275,7 +274,7 @@ model Country {
   branches               Branch[]
   customers              Customer[]
   vendors                Vendor[]
-  agentCoverages         AgentCoverage[]
+  vendorCoverages        VendorCoverage[]
   leads                  Lead[]
   documentChecklistRules DocumentChecklistRule[]
 
@@ -295,9 +294,9 @@ model State {
   country        Country         @relation(fields: [countryId], references: [id], onDelete: Restrict)
   cities         City[]
   customers      Customer[]
-  vendors        Vendor[]
-  agentCoverages AgentCoverage[]
-  leads          Lead[]
+  vendors         Vendor[]
+  vendorCoverages VendorCoverage[]
+  leads           Lead[]
 
   @@unique([countryId, name])
   @@index([countryId, isActive])
@@ -316,9 +315,9 @@ model City {
   ports          Port[]
   branches       Branch[]
   customers      Customer[]
-  vendors        Vendor[]
-  agentCoverages AgentCoverage[]
-  leads          Lead[]
+  vendors         Vendor[]
+  vendorCoverages VendorCoverage[]
+  leads           Lead[]
 
   @@unique([stateId, name])
   @@index([stateId, isActive])
@@ -838,11 +837,13 @@ model Vendor {
   id                String     @id @default(uuid()) @db.Uuid
   code              String     @unique @db.VarChar(30)
   name              String     @db.VarChar(200)
+  companyName       String?    @map("company_name") @db.VarChar(200)
   vendorType        VendorType @default(OTHER) @map("vendor_type")
   contactPerson     String?    @map("contact_person") @db.VarChar(150)
   email             String?    @db.VarChar(255)
   phone             String?    @db.VarChar(50)
   address           String?    @db.Text
+  notes             String?    @db.Text
   countryId         String?    @map("country_id") @db.Uuid
   stateId           String?    @map("state_id") @db.Uuid
   cityId            String?    @map("city_id") @db.Uuid
@@ -859,6 +860,9 @@ model Vendor {
   city                  City?                        @relation(fields: [cityId], references: [id], onDelete: Restrict)
   defaultCurrency       Currency?                    @relation(fields: [defaultCurrencyId], references: [id], onDelete: Restrict)
   createdBy             User?                        @relation("VendorCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  emails                VendorEmail[]
+  coverages             VendorCoverage[]
+  leadEmailLogs         LeadEmailLog[]
   rateCards             VendorRateCard[]
   currencies            VendorCurrency[]
   rateRequestRecipients VendorRateRequestRecipient[]
@@ -874,6 +878,42 @@ model Vendor {
   @@index([name])
   @@index([vendorType, isActive])
   @@map("vendors")
+}
+
+model VendorEmail {
+  id        String   @id @default(uuid()) @db.Uuid
+  vendorId  String   @map("vendor_id") @db.Uuid
+  email     String   @db.VarChar(255)
+  isPrimary Boolean  @default(false) @map("is_primary")
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  vendor Vendor @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+
+  @@unique([vendorId, email])
+  @@index([vendorId, isActive])
+  @@map("vendor_emails")
+}
+
+model VendorCoverage {
+  id        String   @id @default(uuid()) @db.Uuid
+  vendorId  String   @map("vendor_id") @db.Uuid
+  countryId String   @map("country_id") @db.Uuid
+  stateId   String?  @map("state_id") @db.Uuid
+  cityId    String?  @map("city_id") @db.Uuid
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  vendor  Vendor  @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  country Country @relation(fields: [countryId], references: [id], onDelete: Restrict)
+  state   State?  @relation(fields: [stateId], references: [id], onDelete: Restrict)
+  city    City?   @relation(fields: [cityId], references: [id], onDelete: Restrict)
+
+  @@index([countryId, stateId, cityId, isActive])
+  @@index([vendorId, isActive])
+  @@map("vendor_coverages")
 }
 
 model VendorCurrency {
@@ -925,66 +965,7 @@ model VendorRateCard {
   @@map("vendor_rate_cards")
 }
 
-model Agent {
-  id            String   @id @default(uuid()) @db.Uuid
-  code          String   @unique @db.VarChar(30)
-  name          String   @db.VarChar(200)
-  companyName   String?  @map("company_name") @db.VarChar(200)
-  contactPerson String?  @map("contact_person") @db.VarChar(150)
-  phone         String?  @db.VarChar(50)
-  notes         String?  @db.Text
-  isActive      Boolean  @default(true) @map("is_active")
-  createdById   String?  @map("created_by_id") @db.Uuid
-  createdAt     DateTime @default(now()) @map("created_at")
-  updatedAt     DateTime @updatedAt @map("updated_at")
 
-  createdBy             User?                        @relation("AgentCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
-  emails                AgentEmail[]
-  coverages             AgentCoverage[]
-  leadEmailLogs         LeadEmailLog[]
-  rateRequestRecipients VendorRateRequestRecipient[]
-  rateRequestEmailLogs  VendorRateRequestEmailLog[]
-
-  @@index([isActive])
-  @@index([name])
-  @@map("agents")
-}
-
-model AgentEmail {
-  id        String   @id @default(uuid()) @db.Uuid
-  agentId   String   @map("agent_id") @db.Uuid
-  email     String   @db.VarChar(255)
-  isPrimary Boolean  @default(false) @map("is_primary")
-  isActive  Boolean  @default(true) @map("is_active")
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
-
-  agent Agent @relation(fields: [agentId], references: [id], onDelete: Restrict)
-
-  @@unique([agentId, email])
-  @@index([agentId, isActive])
-  @@map("agent_emails")
-}
-
-model AgentCoverage {
-  id        String   @id @default(uuid()) @db.Uuid
-  agentId   String   @map("agent_id") @db.Uuid
-  countryId String   @map("country_id") @db.Uuid
-  stateId   String?  @map("state_id") @db.Uuid
-  cityId    String?  @map("city_id") @db.Uuid
-  isActive  Boolean  @default(true) @map("is_active")
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
-
-  agent   Agent   @relation(fields: [agentId], references: [id], onDelete: Restrict)
-  country Country @relation(fields: [countryId], references: [id], onDelete: Restrict)
-  state   State?  @relation(fields: [stateId], references: [id], onDelete: Restrict)
-  city    City?   @relation(fields: [cityId], references: [id], onDelete: Restrict)
-
-  @@index([countryId, stateId, cityId, isActive])
-  @@index([agentId, isActive])
-  @@map("agent_coverages")
-}
 
 model DocumentTemplate {
   id              String   @id @default(uuid()) @db.Uuid
@@ -1244,7 +1225,7 @@ model Lead {
 model LeadEmailLog {
   id                     String                     @id @default(uuid()) @db.Uuid
   leadId                 String                     @map("lead_id") @db.Uuid
-  agentId                String?                    @map("agent_id") @db.Uuid
+  vendorId               String?                    @map("vendor_id") @db.Uuid
   internalUserId         String?                    @map("internal_user_id") @db.Uuid
   notificationTemplateId String?                    @map("notification_template_id") @db.Uuid
   recipientEmail         String                     @map("recipient_email") @db.VarChar(255)
@@ -1254,12 +1235,12 @@ model LeadEmailLog {
   createdAt              DateTime                   @default(now()) @map("created_at")
 
   lead                 Lead                  @relation(fields: [leadId], references: [id], onDelete: Restrict)
-  agent                Agent?                @relation(fields: [agentId], references: [id], onDelete: Restrict)
+  vendor               Vendor?               @relation(fields: [vendorId], references: [id], onDelete: Restrict)
   internalUser         User?                 @relation("LeadEmailInternalUser", fields: [internalUserId], references: [id], onDelete: Restrict)
   notificationTemplate NotificationTemplate? @relation(fields: [notificationTemplateId], references: [id], onDelete: Restrict)
 
   @@index([leadId, deliveryStatus])
-  @@index([agentId])
+  @@index([vendorId])
   @@map("lead_email_logs")
 }
 
@@ -1344,20 +1325,17 @@ model VendorRateRequestRecipient {
   id             String    @id @default(uuid()) @db.Uuid
   rateRequestId  String    @map("rate_request_id") @db.Uuid
   vendorId       String?   @map("vendor_id") @db.Uuid
-  agentId        String?   @map("agent_id") @db.Uuid
   recipientEmail String    @map("recipient_email") @db.VarChar(255)
   sentAt         DateTime? @map("sent_at")
   createdAt      DateTime  @default(now()) @map("created_at")
 
-  rateRequest VendorRateRequest    @relation(fields: [rateRequestId], references: [id], onDelete: Restrict)
-  vendor      Vendor?              @relation(fields: [vendorId], references: [id], onDelete: Restrict)
-  agent       Agent?                      @relation(fields: [agentId], references: [id], onDelete: Restrict)
+  rateRequest VendorRateRequest           @relation(fields: [rateRequestId], references: [id], onDelete: Restrict)
+  vendor      Vendor?                     @relation(fields: [vendorId], references: [id], onDelete: Restrict)
   responses   VendorRateResponse[]
   emailLogs   VendorRateRequestEmailLog[]
 
   @@index([rateRequestId])
   @@index([vendorId])
-  @@index([agentId])
   @@map("vendor_rate_request_recipients")
 }
 
@@ -1366,7 +1344,6 @@ model VendorRateRequestEmailLog {
   rateRequestId          String                     @map("rate_request_id") @db.Uuid
   recipientId            String                     @map("recipient_id") @db.Uuid
   vendorId               String?                    @map("vendor_id") @db.Uuid
-  agentId                String?                    @map("agent_id") @db.Uuid
   notificationTemplateId String?                    @map("notification_template_id") @db.Uuid
   recipientEmail         String                     @map("recipient_email") @db.VarChar(255)
   deliveryStatus         NotificationDeliveryStatus @default(QUEUED) @map("delivery_status")
@@ -1377,13 +1354,11 @@ model VendorRateRequestEmailLog {
   rateRequest          VendorRateRequest          @relation(fields: [rateRequestId], references: [id], onDelete: Restrict)
   recipient            VendorRateRequestRecipient @relation(fields: [recipientId], references: [id], onDelete: Restrict)
   vendor               Vendor?                    @relation(fields: [vendorId], references: [id], onDelete: Restrict)
-  agent                Agent?                     @relation(fields: [agentId], references: [id], onDelete: Restrict)
   notificationTemplate NotificationTemplate?      @relation(fields: [notificationTemplateId], references: [id], onDelete: Restrict)
 
   @@index([rateRequestId, deliveryStatus])
   @@index([recipientId, deliveryStatus])
   @@index([vendorId])
-  @@index([agentId])
   @@map("vendor_rate_request_email_logs")
 }
 

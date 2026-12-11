@@ -81,6 +81,7 @@ interface LockedLeadRow {
 }
 
 export interface MatchedAgentResult {
+  vendorId: string;
   agentId: string;
   code: string;
   name: string;
@@ -96,7 +97,7 @@ export interface MatchedAgentResult {
 
 interface ClaimedLeadDispatch {
   logId: string;
-  agentId: string | null;
+  vendorId: string | null;
   internalUserId: string | null;
   recipientEmail: string;
   subject: string;
@@ -261,7 +262,7 @@ export class LeadsService {
           });
           claims.push({
             logId: log.id,
-            agentId: null,
+            vendorId: null,
             internalUserId: fallbackUser.user.id,
             recipientEmail: fallbackEmail,
             subject: renderTemplateString(
@@ -535,12 +536,12 @@ export class LeadsService {
       }
 
       const existingLogs = await tx.leadEmailLog.findMany({
-        where: { leadId: updated.id, agentId: { not: null } },
-        select: { agentId: true, recipientEmail: true },
+        where: { leadId: updated.id, vendorId: { not: null } },
+        select: { vendorId: true, recipientEmail: true },
       });
       const alreadyNotified = new Set(
         existingLogs.map(
-          (l) => `${l.agentId}:${l.recipientEmail.trim().toLowerCase()}`,
+          (l) => `${l.vendorId}:${l.recipientEmail.trim().toLowerCase()}`,
         ),
       );
 
@@ -675,7 +676,7 @@ export class LeadsService {
       where: { leadId },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       include: {
-        agent: { select: { id: true, code: true, name: true, isActive: true } },
+        vendor: { select: { id: true, code: true, name: true, isActive: true } },
         internalUser: { select: { id: true, name: true, email: true } },
         notificationTemplate: { select: { id: true, code: true, eventType: true } },
       },
@@ -732,7 +733,7 @@ export class LeadsService {
         where: {
           id: { not: prevLog.id },
           leadId,
-          agentId: prevLog.agentId,
+          vendorId: prevLog.vendorId,
           internalUserId: prevLog.internalUserId,
           recipientEmail: prevLog.recipientEmail,
           deliveryStatus: {
@@ -750,7 +751,7 @@ export class LeadsService {
         );
       }
 
-      const eventType = prevLog.agentId
+      const eventType = prevLog.vendorId
         ? LEAD_AGENT_NOTIFICATION_EVENT
         : LEAD_NO_AGENT_MATCH_EVENT;
       const template = prevLog.notificationTemplateId
@@ -771,7 +772,7 @@ export class LeadsService {
       const newLog = await tx.leadEmailLog.create({
         data: {
           leadId,
-          agentId: prevLog.agentId,
+          vendorId: prevLog.vendorId,
           internalUserId: prevLog.internalUserId,
           notificationTemplateId: template.id,
           recipientEmail: prevLog.recipientEmail,
@@ -802,7 +803,7 @@ export class LeadsService {
 
       return {
         logId: newLog.id,
-        agentId: newLog.agentId,
+        vendorId: newLog.vendorId,
         internalUserId: newLog.internalUserId,
         recipientEmail: newLog.recipientEmail,
         subject: renderTemplateString(template.subjectTemplate, vars).slice(
@@ -991,25 +992,25 @@ export class LeadsService {
     for (const agent of matchedAgents) {
       if (agent.emails.length === 0) {
         warnings.push(
-          `Matched agent ${agent.code} (${agent.agentId}) has no active email address`,
+          `Matched vendor/agent ${agent.code} (${agent.vendorId}) has no active email address`,
         );
         continue;
       }
       for (const email of agent.emails) {
         if (!isValidEmailAddress(email)) {
           warnings.push(
-            `Matched agent ${agent.code} has invalid email address`,
+            `Matched vendor/agent ${agent.code} has invalid email address`,
           );
           continue;
         }
-        const pairKey = `${agent.agentId}:${email.trim().toLowerCase()}`;
+        const pairKey = `${agent.vendorId}:${email.trim().toLowerCase()}`;
         if (excludePairs?.has(pairKey)) {
           continue;
         }
         const log = await tx.leadEmailLog.create({
           data: {
             leadId: lead.id,
-            agentId: agent.agentId,
+            vendorId: agent.vendorId,
             notificationTemplateId: template.id,
             recipientEmail: email,
             deliveryStatus: NotificationDeliveryStatus.QUEUED,
@@ -1017,7 +1018,7 @@ export class LeadsService {
         });
         claims.push({
           logId: log.id,
-          agentId: agent.agentId,
+          vendorId: agent.vendorId,
           internalUserId: null,
           recipientEmail: email,
           subject: renderTemplateString(
@@ -1085,7 +1086,7 @@ export class LeadsService {
       for (const item of results) {
         if (item.status === 'ACCEPTED_BY_SMTP') {
           acceptedBySmtp += 1;
-          if (item.claim.agentId) {
+          if (item.claim.vendorId) {
             anyAgentAccepted = true;
           }
           await tx.leadEmailLog.update({
@@ -1147,7 +1148,7 @@ export class LeadsService {
     db: Prisma.TransactionClient | PrismaService,
     location: { countryId: string; stateId: string | null; cityId: string | null },
   ): Promise<MatchedAgentResult[]> {
-    const coverageOr: Prisma.AgentCoverageWhereInput[] = [
+    const coverageOr: Prisma.VendorCoverageWhereInput[] = [
       { countryId: location.countryId, stateId: null, cityId: null },
     ];
     if (location.stateId) {
@@ -1165,7 +1166,7 @@ export class LeadsService {
       });
     }
 
-    const agents = await db.agent.findMany({
+    const vendors = await db.vendor.findMany({
       where: {
         isActive: true,
         coverages: {
@@ -1181,6 +1182,7 @@ export class LeadsService {
         code: true,
         name: true,
         companyName: true,
+        email: true,
         emails: {
           where: { isActive: true },
           orderBy: [{ isPrimary: 'desc' }, { email: 'asc' }, { id: 'asc' }],
@@ -1193,23 +1195,31 @@ export class LeadsService {
       },
     });
 
-    return agents.map((agent) => {
+    return vendors.map((vendor) => {
       const seenEmails = new Set<string>();
       const uniqueEmails: string[] = [];
-      for (const row of agent.emails) {
+      for (const row of vendor.emails) {
         const norm = row.email.trim().toLowerCase();
         if (norm && !seenEmails.has(norm)) {
           seenEmails.add(norm);
           uniqueEmails.push(norm);
         }
       }
+      if (vendor.email) {
+        const norm = vendor.email.trim().toLowerCase();
+        if (norm && !seenEmails.has(norm)) {
+          seenEmails.add(norm);
+          uniqueEmails.push(norm);
+        }
+      }
       return {
-        agentId: agent.id,
-        code: agent.code,
-        name: agent.name,
-        companyName: agent.companyName,
+        vendorId: vendor.id,
+        agentId: vendor.id,
+        code: vendor.code,
+        name: vendor.name,
+        companyName: vendor.companyName,
         emails: uniqueEmails,
-        matchedCoverages: agent.coverages,
+        matchedCoverages: vendor.coverages,
       };
     });
   }

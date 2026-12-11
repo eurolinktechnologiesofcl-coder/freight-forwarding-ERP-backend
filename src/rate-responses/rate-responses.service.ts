@@ -34,7 +34,6 @@ interface LockedRecipientRow {
   id: string;
   rate_request_id: string;
   vendor_id: string | null;
-  agent_id: string | null;
   recipient_email: string;
 }
 
@@ -56,10 +55,8 @@ const RESPONSE_INCLUDE = {
     select: {
       id: true,
       vendorId: true,
-      agentId: true,
       recipientEmail: true,
       vendor: { select: { id: true, code: true, name: true } },
-      agent: { select: { id: true, code: true, name: true } },
     },
   },
   lines: {
@@ -118,7 +115,7 @@ export class RateResponsesService {
     // before VendorRateRequest FOR UPDATE (matching RateRequestsService canonical lock order).
     const preRecipient = await this.prisma.vendorRateRequestRecipient.findFirst({
       where: { id: recipientId, rateRequestId },
-      select: { id: true, vendorId: true, agentId: true },
+      select: { id: true, vendorId: true },
     });
     if (!preRecipient) {
       throw new NotFoundException(
@@ -143,17 +140,8 @@ export class RateResponsesService {
       if (preRecipient.vendorId) {
         await this.lockAndValidateActiveParty(
           tx,
-          'vendors',
           preRecipient.vendorId,
           'Vendor',
-        );
-      }
-      if (preRecipient.agentId) {
-        await this.lockAndValidateActiveParty(
-          tx,
-          'agents',
-          preRecipient.agentId,
-          'Agent',
         );
       }
 
@@ -177,17 +165,8 @@ export class RateResponsesService {
       if (recipient.vendor_id && recipient.vendor_id !== preRecipient.vendorId) {
         await this.lockAndValidateActiveParty(
           tx,
-          'vendors',
           recipient.vendor_id,
           'Vendor',
-        );
-      }
-      if (recipient.agent_id && recipient.agent_id !== preRecipient.agentId) {
-        await this.lockAndValidateActiveParty(
-          tx,
-          'agents',
-          recipient.agent_id,
-          'Agent',
         );
       }
 
@@ -340,11 +319,9 @@ export class RateResponsesService {
           select: {
             id: true,
             vendorId: true,
-            agentId: true,
             recipientEmail: true,
             sentAt: true,
             vendor: { select: { id: true, code: true, name: true } },
-            agent: { select: { id: true, code: true, name: true } },
             responses: {
               orderBy: [{ revisionNo: 'desc' }, { id: 'asc' }],
               include: {
@@ -413,10 +390,8 @@ export class RateResponsesService {
           select: {
             id: true,
             vendorId: true,
-            agentId: true,
             recipientEmail: true,
             vendor: { select: { id: true, code: true, name: true } },
-            agent: { select: { id: true, code: true, name: true } },
             responses: {
               orderBy: [{ revisionNo: 'desc' }, { id: 'asc' }],
               take: 1,
@@ -463,9 +438,8 @@ export class RateResponsesService {
 
       return {
         recipientId: rec.id,
-        partyType: rec.vendorId ? ('VENDOR' as const) : ('AGENT' as const),
+        partyType: 'VENDOR' as const,
         vendor: rec.vendor,
-        agent: rec.agent,
         recipientEmail: rec.recipientEmail,
         latestResponse: latest
           ? {
@@ -486,9 +460,8 @@ export class RateResponsesService {
     const items = request.items.map((item) => {
       const quotes: Array<{
         recipientId: string;
-        partyType: 'VENDOR' | 'AGENT';
+        partyType: 'VENDOR';
         vendor: { id: string; code: string; name: string } | null;
-        agent: { id: string; code: string; name: string } | null;
         recipientEmail: string;
         rateResponseId: string;
         revisionNo: number;
@@ -519,9 +492,8 @@ export class RateResponsesService {
 
         quotes.push({
           recipientId: rec.id,
-          partyType: rec.vendorId ? 'VENDOR' : 'AGENT',
+          partyType: 'VENDOR',
           vendor: rec.vendor,
-          agent: rec.agent,
           recipientEmail: rec.recipientEmail,
           rateResponseId: latest.id,
           revisionNo: latest.revisionNo,
@@ -832,7 +804,7 @@ export class RateResponsesService {
     recipientId: string,
   ): Promise<LockedRecipientRow> {
     const rows = await tx.$queryRaw<LockedRecipientRow[]>`
-      SELECT id, rate_request_id, vendor_id, agent_id, recipient_email
+      SELECT id, rate_request_id, vendor_id, recipient_email
       FROM vendor_rate_request_recipients
       WHERE id = ${recipientId}::uuid
         AND rate_request_id = ${rateRequestId}::uuid
@@ -849,18 +821,12 @@ export class RateResponsesService {
 
   private async lockAndValidateActiveParty(
     tx: Prisma.TransactionClient,
-    tableName: 'vendors' | 'agents',
     id: string,
     label: string,
   ) {
-    const rows =
-      tableName === 'vendors'
-        ? await tx.$queryRaw<LockedActiveRow[]>`
-            SELECT id, is_active FROM vendors WHERE id = ${id}::uuid FOR SHARE
-          `
-        : await tx.$queryRaw<LockedActiveRow[]>`
-            SELECT id, is_active FROM agents WHERE id = ${id}::uuid FOR SHARE
-          `;
+    const rows = await tx.$queryRaw<LockedActiveRow[]>`
+      SELECT id, is_active FROM vendors WHERE id = ${id}::uuid FOR SHARE
+    `;
     if (rows.length === 0) {
       throw new NotFoundException(`${label} ${id} not found`);
     }

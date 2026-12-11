@@ -6,13 +6,14 @@ import {
   MaxLength,
 } from 'class-validator';
 
-export class CreateAgentEmailDto {
+export class UpdateVendorEmailDto {
+  @IsOptional()
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim().toLowerCase() : value,
   )
   @IsEmail()
   @MaxLength(255)
-  email!: string;
+  email?: string;
 
   @IsOptional()
   @IsBoolean()

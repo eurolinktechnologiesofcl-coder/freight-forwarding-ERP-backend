@@ -40,7 +40,7 @@ describe('GeographyService (Unit)', () => {
       customer: { count: vi.fn().mockResolvedValue(0) },
       vendor: { count: vi.fn().mockResolvedValue(0) },
       documentChecklistRule: { count: vi.fn().mockResolvedValue(0) },
-      agentCoverage: { count: vi.fn().mockResolvedValue(0) },
+      vendorCoverage: { count: vi.fn().mockResolvedValue(0) },
       auditLog: { create: vi.fn().mockResolvedValue({}) },
       ...txOverrides,
     };

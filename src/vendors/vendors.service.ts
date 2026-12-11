@@ -17,9 +17,13 @@ import {
   VendorType,
 } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
+import type { CreateVendorCoverageDto } from './dto/create-vendor-coverage.dto.js';
+import type { CreateVendorEmailDto } from './dto/create-vendor-email.dto.js';
 import type { CreateVendorDto } from './dto/create-vendor.dto.js';
 import type { ListVendorsQueryDto } from './dto/list-vendors-query.dto.js';
 import type { SetDefaultVendorCurrencyDto } from './dto/set-default-vendor-currency.dto.js';
+import type { UpdateVendorCoverageDto } from './dto/update-vendor-coverage.dto.js';
+import type { UpdateVendorEmailDto } from './dto/update-vendor-email.dto.js';
 import type { UpdateVendorDto } from './dto/update-vendor.dto.js';
 import type { UpsertVendorCurrencyDto } from './dto/upsert-vendor-currency.dto.js';
 
@@ -57,11 +61,13 @@ interface LockedVendorRow {
   id: string;
   code: string;
   name: string;
+  company_name: string | null;
   vendor_type: VendorType;
   contact_person: string | null;
   email: string | null;
   phone: string | null;
   address: string | null;
+  notes: string | null;
   country_id: string | null;
   state_id: string | null;
   city_id: string | null;
@@ -80,15 +86,34 @@ interface LockedVendorCurrencyRow {
   is_active: boolean;
 }
 
+interface LockedVendorEmailRow {
+  id: string;
+  vendor_id: string;
+  email: string;
+  is_primary: boolean;
+  is_active: boolean;
+}
+
+interface LockedVendorCoverageRow {
+  id: string;
+  vendor_id: string;
+  country_id: string;
+  state_id: string | null;
+  city_id: string | null;
+  is_active: boolean;
+}
+
 const VENDOR_SUMMARY_SELECT = {
   id: true,
   code: true,
   name: true,
+  companyName: true,
   vendorType: true,
   contactPerson: true,
   email: true,
   phone: true,
   address: true,
+  notes: true,
   countryId: true,
   stateId: true,
   cityId: true,
@@ -124,7 +149,47 @@ const VENDOR_SUMMARY_SELECT = {
       isActive: true,
     },
   },
-} as const;
+  emails: {
+    where: { isActive: true },
+    orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+    select: {
+      id: true,
+      email: true,
+      isPrimary: true,
+      isActive: true,
+      createdAt: true,
+      updatedAt: true,
+    },
+  },
+  coverages: {
+    where: { isActive: true },
+    orderBy: [{ createdAt: 'asc' }],
+    select: {
+      id: true,
+      countryId: true,
+      stateId: true,
+      cityId: true,
+      isActive: true,
+      createdAt: true,
+      updatedAt: true,
+      country: {
+        select: { id: true, code: true, name: true, isActive: true },
+      },
+      state: {
+        select: {
+          id: true,
+          countryId: true,
+          code: true,
+          name: true,
+          isActive: true,
+        },
+      },
+      city: {
+        select: { id: true, stateId: true, name: true, isActive: true },
+      },
+    },
+  },
+} satisfies Prisma.VendorSelect;
 
 const VENDOR_DETAIL_SELECT = {
   ...VENDOR_SUMMARY_SELECT,
@@ -158,11 +223,13 @@ export class VendorsService {
   async createVendor(dto: CreateVendorDto, actorId: string) {
     const code = dto.code.trim().toUpperCase();
     const name = dto.name.trim();
+    const companyName = dto.companyName ?? null;
     const vendorType = dto.vendorType ?? VendorType.OTHER;
     const contactPerson = dto.contactPerson ?? null;
     const email = dto.email ?? null;
     const phone = dto.phone ?? null;
     const address = dto.address ?? null;
+    const notes = dto.notes ?? null;
     const countryId = dto.countryId ?? null;
     const stateId = dto.stateId ?? null;
     const cityId = dto.cityId ?? null;
@@ -192,11 +259,13 @@ export class VendorsService {
           data: {
             code,
             name,
+            companyName,
             vendorType,
             contactPerson,
             email,
             phone,
             address,
+            notes,
             countryId,
             stateId,
             cityId,
@@ -384,6 +453,10 @@ export class VendorsService {
         const nextValues = {
           code: nextCode,
           name: dto.name !== undefined ? dto.name.trim() : locked.name,
+          companyName:
+            dto.companyName !== undefined
+              ? dto.companyName
+              : locked.company_name,
           vendorType:
             dto.vendorType !== undefined ? dto.vendorType : locked.vendor_type,
           contactPerson:
@@ -393,6 +466,7 @@ export class VendorsService {
           email: dto.email !== undefined ? dto.email : locked.email,
           phone: dto.phone !== undefined ? dto.phone : locked.phone,
           address: dto.address !== undefined ? dto.address : locked.address,
+          notes: dto.notes !== undefined ? dto.notes : locked.notes,
           countryId: nextCountryId,
           stateId: nextStateId,
           cityId: nextCityId,
@@ -410,11 +484,13 @@ export class VendorsService {
         const currentValues = {
           code: locked.code,
           name: locked.name,
+          companyName: locked.company_name,
           vendorType: locked.vendor_type,
           contactPerson: locked.contact_person,
           email: locked.email,
           phone: locked.phone,
           address: locked.address,
+          notes: locked.notes,
           countryId: locked.country_id,
           stateId: locked.state_id,
           cityId: locked.city_id,
@@ -1014,11 +1090,13 @@ export class VendorsService {
         id,
         code,
         name,
+        company_name,
         vendor_type,
         contact_person,
         email,
         phone,
         address,
+        notes,
         country_id,
         state_id,
         city_id,
@@ -1146,6 +1224,352 @@ export class VendorsService {
         `Currency ${currencyId} is inactive`,
       );
     }
+  }
+
+  async addVendorEmail(
+    vendorId: string,
+    dto: CreateVendorEmailDto,
+    actorId: string,
+  ) {
+    const normalizedEmail = dto.email.trim().toLowerCase();
+    const wantPrimary = dto.isPrimary === true;
+
+    return this.prisma.$transaction(async (tx) => {
+      const vendor = await this.lockVendorForUpdate(tx, vendorId);
+      if (!vendor.is_active) {
+        throw new UnprocessableEntityException(`Vendor ${vendorId} is inactive`);
+      }
+
+      const emailRows = await this.lockVendorEmailsForUpdate(tx, vendorId);
+      const existing = emailRows.find(
+        (r) => r.email.toLowerCase() === normalizedEmail,
+      );
+      if (existing && existing.is_active) {
+        throw new ConflictException(
+          `Email ${normalizedEmail} is already active for vendor ${vendorId}`,
+        );
+      }
+
+      if (wantPrimary) {
+        await this.clearOtherPrimaryEmails(tx, emailRows, existing?.id);
+      }
+
+      if (existing) {
+        const reactivated = await tx.vendorEmail.update({
+          where: { id: existing.id },
+          data: {
+            email: normalizedEmail,
+            isActive: true,
+            isPrimary: wantPrimary,
+          },
+        });
+        await this.writeAuditLog(tx, actorId, 'VENDORS', 'VENDOR_EMAIL_REACTIVATED', {
+          entityType: 'VendorEmail',
+          entityId: reactivated.id,
+          vendorId,
+          after: { email: reactivated.email, isPrimary: reactivated.isPrimary, isActive: true },
+        });
+        return reactivated;
+      }
+
+      const created = await tx.vendorEmail.create({
+        data: {
+          vendorId,
+          email: normalizedEmail,
+          isPrimary: wantPrimary,
+          isActive: true,
+        },
+      });
+      await this.writeAuditLog(tx, actorId, 'VENDORS', 'VENDOR_EMAIL_ADDED', {
+        entityType: 'VendorEmail',
+        entityId: created.id,
+        vendorId,
+        after: { email: created.email, isPrimary: created.isPrimary, isActive: true },
+      });
+      return created;
+    });
+  }
+
+  async updateVendorEmail(
+    vendorId: string,
+    emailId: string,
+    dto: UpdateVendorEmailDto,
+    actorId: string,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const vendor = await this.lockVendorForUpdate(tx, vendorId);
+      if (!vendor.is_active) {
+        throw new UnprocessableEntityException(`Vendor ${vendorId} is inactive`);
+      }
+
+      const emailRows = await this.lockVendorEmailsForUpdate(tx, vendorId);
+      const target = emailRows.find((r) => r.id === emailId);
+      if (!target) {
+        throw new NotFoundException(`VendorEmail ${emailId} not found`);
+      }
+
+      const nextEmail =
+        dto.email !== undefined ? dto.email.trim().toLowerCase() : target.email;
+      if (
+        nextEmail !== target.email.toLowerCase() &&
+        emailRows.some(
+          (r) => r.id !== emailId && r.email.toLowerCase() === nextEmail,
+        )
+      ) {
+        throw new ConflictException(
+          `Email ${nextEmail} already exists for vendor ${vendorId}`,
+        );
+      }
+
+      const nextPrimary =
+        dto.isPrimary !== undefined ? dto.isPrimary : target.is_primary;
+      if (nextPrimary) {
+        await this.clearOtherPrimaryEmails(tx, emailRows, emailId);
+      }
+
+      const updated = await tx.vendorEmail.update({
+        where: { id: emailId },
+        data: { email: nextEmail, isPrimary: nextPrimary },
+      });
+      await this.writeAuditLog(tx, actorId, 'VENDORS', 'VENDOR_EMAIL_UPDATED', {
+        entityType: 'VendorEmail',
+        entityId: emailId,
+        vendorId,
+        after: { email: updated.email, isPrimary: updated.isPrimary },
+      });
+      return updated;
+    });
+  }
+
+  async deactivateVendorEmail(
+    vendorId: string,
+    emailId: string,
+    actorId: string,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      await this.lockVendorForUpdate(tx, vendorId);
+      const emailRows = await this.lockVendorEmailsForUpdate(tx, vendorId);
+      const target = emailRows.find((r) => r.id === emailId);
+      if (!target) {
+        throw new NotFoundException(`VendorEmail ${emailId} not found`);
+      }
+      const updated = await tx.vendorEmail.update({
+        where: { id: emailId },
+        data: { isActive: false, isPrimary: false },
+      });
+      await this.writeAuditLog(tx, actorId, 'VENDORS', 'VENDOR_EMAIL_DEACTIVATED', {
+        entityType: 'VendorEmail',
+        entityId: emailId,
+        vendorId,
+      });
+      return updated;
+    });
+  }
+
+  async addVendorCoverage(
+    vendorId: string,
+    dto: CreateVendorCoverageDto,
+    actorId: string,
+  ) {
+    const countryId = dto.countryId;
+    const stateId = dto.stateId ?? null;
+    const cityId = dto.cityId ?? null;
+
+    return this.prisma.$transaction(async (tx) => {
+      await this.lockAndValidateVendorReferences(tx, {
+        countryId,
+        stateId,
+        cityId,
+        defaultCurrencyId: null,
+      });
+      const vendor = await this.lockVendorForUpdate(tx, vendorId);
+      if (!vendor.is_active) {
+        throw new UnprocessableEntityException(`Vendor ${vendorId} is inactive`);
+      }
+
+      await tx.$executeRaw`
+        SELECT pg_advisory_xact_lock(hashtext(${`vendor_coverage:${vendorId}`}))
+      `;
+      const coverages = await this.lockVendorCoveragesForUpdate(tx, vendorId);
+      const matching = coverages.filter(
+        (c) =>
+          c.country_id === countryId &&
+          c.state_id === stateId &&
+          c.city_id === cityId,
+      );
+      if (matching.some((c) => c.is_active)) {
+        throw new ConflictException(
+          'Active coverage already exists for this vendor and geographic scope',
+        );
+      }
+
+      const inactiveMatch = matching.find((c) => !c.is_active);
+      if (inactiveMatch) {
+        const reactivated = await tx.vendorCoverage.update({
+          where: { id: inactiveMatch.id },
+          data: { isActive: true },
+          include: {
+            country: { select: { id: true, code: true, name: true, isActive: true } },
+            state: { select: { id: true, countryId: true, code: true, name: true, isActive: true } },
+            city: { select: { id: true, stateId: true, name: true, isActive: true } },
+          },
+        });
+        await this.writeAuditLog(tx, actorId, 'VENDORS', 'VENDOR_COVERAGE_REACTIVATED', {
+          entityType: 'VendorCoverage',
+          entityId: reactivated.id,
+          vendorId,
+          after: { countryId, stateId, cityId, isActive: true },
+        });
+        return reactivated;
+      }
+
+      const created = await tx.vendorCoverage.create({
+        data: { vendorId, countryId, stateId, cityId, isActive: true },
+        include: {
+          country: { select: { id: true, code: true, name: true, isActive: true } },
+          state: { select: { id: true, countryId: true, code: true, name: true, isActive: true } },
+          city: { select: { id: true, stateId: true, name: true, isActive: true } },
+        },
+      });
+      await this.writeAuditLog(tx, actorId, 'VENDORS', 'VENDOR_COVERAGE_ADDED', {
+        entityType: 'VendorCoverage',
+        entityId: created.id,
+        vendorId,
+        after: { countryId, stateId, cityId, isActive: true },
+      });
+      return created;
+    });
+  }
+
+  async updateVendorCoverage(
+    vendorId: string,
+    coverageId: string,
+    dto: UpdateVendorCoverageDto,
+    actorId: string,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const existing = await tx.vendorCoverage.findFirst({
+        where: { id: coverageId, vendorId },
+      });
+      if (!existing) {
+        throw new NotFoundException(`VendorCoverage ${coverageId} not found`);
+      }
+
+      const countryId = dto.countryId ?? existing.countryId;
+      const stateId =
+        dto.stateId !== undefined ? dto.stateId : existing.stateId;
+      const cityId = dto.cityId !== undefined ? dto.cityId : existing.cityId;
+
+      await this.lockAndValidateVendorReferences(tx, {
+        countryId,
+        stateId,
+        cityId,
+        defaultCurrencyId: null,
+      });
+      const vendor = await this.lockVendorForUpdate(tx, vendorId);
+      if (!vendor.is_active) {
+        throw new UnprocessableEntityException(`Vendor ${vendorId} is inactive`);
+      }
+
+      const coverages = await this.lockVendorCoveragesForUpdate(tx, vendorId);
+      const duplicate = coverages.find(
+        (c) =>
+          c.id !== coverageId &&
+          c.is_active &&
+          c.country_id === countryId &&
+          c.state_id === stateId &&
+          c.city_id === cityId,
+      );
+      if (duplicate) {
+        throw new ConflictException(
+          'Active coverage already exists for this vendor and geographic scope',
+        );
+      }
+
+      const updated = await tx.vendorCoverage.update({
+        where: { id: coverageId },
+        data: { countryId, stateId, cityId },
+        include: {
+          country: { select: { id: true, code: true, name: true, isActive: true } },
+          state: { select: { id: true, countryId: true, code: true, name: true, isActive: true } },
+          city: { select: { id: true, stateId: true, name: true, isActive: true } },
+        },
+      });
+      await this.writeAuditLog(tx, actorId, 'VENDORS', 'VENDOR_COVERAGE_UPDATED', {
+        entityType: 'VendorCoverage',
+        entityId: coverageId,
+        vendorId,
+        after: { countryId, stateId, cityId },
+      });
+      return updated;
+    });
+  }
+
+  async deactivateVendorCoverage(
+    vendorId: string,
+    coverageId: string,
+    actorId: string,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      await this.lockVendorForUpdate(tx, vendorId);
+      const coverages = await this.lockVendorCoveragesForUpdate(tx, vendorId);
+      const target = coverages.find((c) => c.id === coverageId);
+      if (!target) {
+        throw new NotFoundException(`VendorCoverage ${coverageId} not found`);
+      }
+      const updated = await tx.vendorCoverage.update({
+        where: { id: coverageId },
+        data: { isActive: false },
+      });
+      await this.writeAuditLog(tx, actorId, 'VENDORS', 'VENDOR_COVERAGE_DEACTIVATED', {
+        entityType: 'VendorCoverage',
+        entityId: coverageId,
+        vendorId,
+      });
+      return updated;
+    });
+  }
+
+  private async lockVendorEmailsForUpdate(
+    tx: Prisma.TransactionClient,
+    vendorId: string,
+  ): Promise<LockedVendorEmailRow[]> {
+    return tx.$queryRaw<LockedVendorEmailRow[]>`
+      SELECT id, vendor_id, email, is_primary, is_active
+      FROM vendor_emails
+      WHERE vendor_id = ${vendorId}::uuid
+      ORDER BY id ASC
+      FOR UPDATE
+    `;
+  }
+
+  private async clearOtherPrimaryEmails(
+    tx: Prisma.TransactionClient,
+    emailRows: LockedVendorEmailRow[],
+    keepId?: string,
+  ) {
+    const otherPrimaryIds = emailRows
+      .filter((r) => r.is_primary && r.id !== keepId)
+      .map((r) => r.id);
+    if (otherPrimaryIds.length > 0) {
+      await tx.vendorEmail.updateMany({
+        where: { id: { in: otherPrimaryIds } },
+        data: { isPrimary: false },
+      });
+    }
+  }
+
+  private async lockVendorCoveragesForUpdate(
+    tx: Prisma.TransactionClient,
+    vendorId: string,
+  ): Promise<LockedVendorCoverageRow[]> {
+    return tx.$queryRaw<LockedVendorCoverageRow[]>`
+      SELECT id, vendor_id, country_id, state_id, city_id, is_active
+      FROM vendor_coverages
+      WHERE vendor_id = ${vendorId}::uuid
+      ORDER BY id ASC
+      FOR UPDATE
+    `;
   }
 
   private async writeAuditLog(

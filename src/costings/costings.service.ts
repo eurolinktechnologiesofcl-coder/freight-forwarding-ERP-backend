@@ -911,7 +911,6 @@ export class CostingsService {
                 recipient: {
                   select: {
                     vendorId: true,
-                    agentId: true,
                     rateRequest: { select: { enquiryId: true } },
                   },
                 },
@@ -982,7 +981,6 @@ export class CostingsService {
         resolvedLineFx = responseFx;
 
         const recVendorId = respLine.rateResponse.recipient.vendorId;
-        const recAgentId = respLine.rateResponse.recipient.agentId;
 
         if (recVendorId) {
           if (line.vendorId && line.vendorId !== recVendorId) {
@@ -1003,13 +1001,6 @@ export class CostingsService {
             );
           }
           resolvedVendorId = recVendorId;
-        } else if (recAgentId) {
-          if (line.vendorId) {
-            throw new UnprocessableEntityException(
-              `Cannot assign vendorId to an Agent rate response line ${line.vendorRateResponseLineId}`,
-            );
-          }
-          resolvedVendorId = null;
         }
       } else {
         resolvedLineFx = await this.resolveExchangeRateSnapshot(

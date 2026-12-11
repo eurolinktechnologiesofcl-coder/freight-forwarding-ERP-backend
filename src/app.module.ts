@@ -9,7 +9,6 @@ import { JwtAuthGuard } from './auth/guards/jwt-auth.guard.js';
 import { PermissionsGuard } from './auth/guards/permissions.guard.js';
 import { AccountingConfigModule } from './accounting-config/accounting-config.module.js';
 import { AccountingPeriodsModule } from './accounting-periods/accounting-periods.module.js';
-import { AgentsModule } from './agents/agents.module.js';
 import { ApBillsModule } from './ap-bills/ap-bills.module.js';
 import { ApPaymentsModule } from './ap-payments/ap-payments.module.js';
 import { ArModule } from './ar/ar.module.js';
@@ -66,7 +65,6 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     AuthModule,
     AccountingConfigModule,
     AccountingPeriodsModule,
-    AgentsModule,
     ApBillsModule,
     ApPaymentsModule,
     ArModule,

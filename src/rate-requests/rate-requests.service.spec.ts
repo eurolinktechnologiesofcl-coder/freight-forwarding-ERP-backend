@@ -146,7 +146,7 @@ describe('RateRequestsService Unit', () => {
           requestNo: 'RR-1',
           enquiryId,
           mode: TransportMode.SEA,
-          recipients: [{ vendorId, agentId, recipientEmail: 'a@b.com' }],
+          recipients: [{ vendorId: null, recipientEmail: 'a@b.com' }],
         },
         actorId,
       ),
@@ -376,12 +376,13 @@ describe('RateRequestsService Unit', () => {
   });
 
   it('rejects missing, invalid, and mismatched Vendor.email and enforces AgentEmail FOR SHARE check', async () => {
-    // 1. Missing Vendor.email
+    // 1. Missing Vendor.email and no active VendorEmail
     txMock.$queryRaw
       .mockResolvedValueOnce([
         { id: enquiryId, status: EnquiryStatus.OPEN, enquiry_no: 'ENQ-1' },
       ])
-      .mockResolvedValueOnce([{ id: vendorId, is_active: true, email: null }]);
+      .mockResolvedValueOnce([{ id: vendorId, is_active: true, email: null }])
+      .mockResolvedValueOnce([]);
     await expect(
       service.createRateRequest(
         {
@@ -394,14 +395,15 @@ describe('RateRequestsService Unit', () => {
       ),
     ).rejects.toThrow(UnprocessableEntityException);
 
-    // 2. Invalid Vendor.email
+    // 2. Invalid Vendor.email and no active VendorEmail
     txMock.$queryRaw
       .mockResolvedValueOnce([
         { id: enquiryId, status: EnquiryStatus.OPEN, enquiry_no: 'ENQ-1' },
       ])
       .mockResolvedValueOnce([
         { id: vendorId, is_active: true, email: 'not-an-email' },
-      ]);
+      ])
+      .mockResolvedValueOnce([]);
     await expect(
       service.createRateRequest(
         {
@@ -414,14 +416,15 @@ describe('RateRequestsService Unit', () => {
       ),
     ).rejects.toThrow(UnprocessableEntityException);
 
-    // 3. Mismatched Vendor.email
+    // 3. Mismatched Vendor.email and no matching VendorEmail
     txMock.$queryRaw
       .mockResolvedValueOnce([
         { id: enquiryId, status: EnquiryStatus.OPEN, enquiry_no: 'ENQ-1' },
       ])
       .mockResolvedValueOnce([
         { id: vendorId, is_active: true, email: 'other@vendor.com' },
-      ]);
+      ])
+      .mockResolvedValueOnce([]);
     await expect(
       service.createRateRequest(
         {
@@ -429,25 +432,6 @@ describe('RateRequestsService Unit', () => {
           enquiryId,
           mode: TransportMode.SEA,
           recipients: [{ vendorId, recipientEmail: 'rfq@vendor.com' }],
-        },
-        actorId,
-      ),
-    ).rejects.toThrow(UnprocessableEntityException);
-
-    // 4. Mismatched AgentEmail (no active row returned by FOR SHARE query)
-    txMock.$queryRaw
-      .mockResolvedValueOnce([
-        { id: enquiryId, status: EnquiryStatus.OPEN, enquiry_no: 'ENQ-1' },
-      ])
-      .mockResolvedValueOnce([{ id: agentId, is_active: true }])
-      .mockResolvedValueOnce([]);
-    await expect(
-      service.createRateRequest(
-        {
-          requestNo: 'RR-AMIS',
-          enquiryId,
-          mode: TransportMode.SEA,
-          recipients: [{ agentId, recipientEmail: 'wrong@agent.com' }],
         },
         actorId,
       ),
