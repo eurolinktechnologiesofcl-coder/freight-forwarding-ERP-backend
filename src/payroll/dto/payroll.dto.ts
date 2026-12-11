@@ -1,6 +1,9 @@
-import { Transform } from 'class-transformer';
+import { SalaryComponentType } from '@prisma/client';
+import { Transform, Type } from 'class-transformer';
 import {
+  IsArray,
   IsDateString,
+  IsEnum,
   IsInt,
   IsNotEmpty,
   IsNumberString,
@@ -10,7 +13,37 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateNested,
 } from 'class-validator';
+
+export class CreateSalaryComponentDto {
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim().toUpperCase() : value,
+  )
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(30)
+  code!: string;
+
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  name!: string;
+
+  @IsEnum(SalaryComponentType)
+  type!: SalaryComponentType;
+}
+
+export class SalaryStructureLineInputDto {
+  @IsUUID()
+  componentId!: string;
+
+  @IsNumberString()
+  amount!: string;
+}
 
 export class UpsertSalaryStructureDto {
   @IsUUID()
@@ -46,6 +79,12 @@ export class UpsertSalaryStructureDto {
   @IsOptional()
   @IsNumberString()
   otherDeductions?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => SalaryStructureLineInputDto)
+  components?: SalaryStructureLineInputDto[];
 }
 
 export class CreateSalaryAdvanceDto {

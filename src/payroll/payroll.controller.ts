@@ -6,7 +6,9 @@ import {
   HttpStatus,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
+  Query,
 } from '@nestjs/common';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator.js';
@@ -14,6 +16,7 @@ import type { AuthenticatedUser } from '../auth/strategies/jwt.strategy.js';
 import {
   CreateEmployeeLoanDto,
   CreateSalaryAdvanceDto,
+  CreateSalaryComponentDto,
   GeneratePayrollRunDto,
   PostPayrollGlDto,
   ReviewPayrollRunDto,
@@ -24,6 +27,30 @@ import { PayrollService } from './payroll.service.js';
 @Controller('payroll')
 export class PayrollController {
   constructor(private readonly payrollService: PayrollService) {}
+
+  @Get('components')
+  @RequirePermissions('payroll.read')
+  listSalaryComponents(@Query('includeInactive') includeInactive?: string) {
+    return this.payrollService.listSalaryComponents(includeInactive === 'true');
+  }
+
+  @Post('components')
+  @RequirePermissions('payroll.create')
+  createSalaryComponent(
+    @Body() dto: CreateSalaryComponentDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.payrollService.createSalaryComponent(dto, user.id);
+  }
+
+  @Patch('components/:id/deactivate')
+  @RequirePermissions('payroll.create')
+  deactivateSalaryComponent(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.payrollService.deactivateSalaryComponent(id, user.id);
+  }
 
   @Get('salary-structures')
   @RequirePermissions('payroll.read')

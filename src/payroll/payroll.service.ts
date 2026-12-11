@@ -13,12 +13,14 @@ import {
   PayrollRunStatus,
   Prisma,
   SalaryAdvanceStatus,
+  SalaryComponentType,
 } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
 import { lockAndValidateOpenPeriodByDate } from '../accounting-periods/period-lock.util.js';
 import type {
   CreateEmployeeLoanDto,
   CreateSalaryAdvanceDto,
+  CreateSalaryComponentDto,
   GeneratePayrollRunDto,
   PostPayrollGlDto,
   ReviewPayrollRunDto,
@@ -28,6 +30,65 @@ import type {
 @Injectable()
 export class PayrollService {
   constructor(private readonly prisma: PrismaService) {}
+
+  async listSalaryComponents(includeInactive = false) {
+    return this.prisma.salaryComponent.findMany({
+      where: includeInactive ? undefined : { isActive: true },
+      orderBy: [{ type: 'asc' }, { name: 'asc' }],
+    });
+  }
+
+  async createSalaryComponent(dto: CreateSalaryComponentDto, actorId: string) {
+    const existing = await this.prisma.salaryComponent.findUnique({
+      where: { code: dto.code },
+      select: { id: true },
+    });
+    if (existing) {
+      throw new ConflictException(`Salary component code "${dto.code}" already exists`);
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const created = await tx.salaryComponent.create({
+        data: {
+          code: dto.code,
+          name: dto.name,
+          type: dto.type,
+          isActive: true,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId: actorId,
+          module: 'PAYROLL',
+          action: 'SALARY_COMPONENT_CREATED',
+          description: `Created salary component ${created.code} (${created.name}, ${created.type})`,
+        },
+      });
+      return created;
+    });
+  }
+
+  async deactivateSalaryComponent(id: string, actorId: string) {
+    const existing = await this.prisma.salaryComponent.findUnique({ where: { id } });
+    if (!existing) {
+      throw new NotFoundException(`Salary component ${id} not found`);
+    }
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.salaryComponent.update({
+        where: { id },
+        data: { isActive: false },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId: actorId,
+          module: 'PAYROLL',
+          action: 'SALARY_COMPONENT_DEACTIVATED',
+          description: `Deactivated salary component ${existing.code}`,
+        },
+      });
+      return updated;
+    });
+  }
 
   async listSalaryStructures() {
     return this.prisma.salaryStructure.findMany({
@@ -41,6 +102,14 @@ export class PayrollService {
             branch: { select: { name: true } },
             department: { select: { name: true } },
           },
+        },
+        lines: {
+          include: {
+            component: {
+              select: { id: true, code: true, name: true, type: true, isActive: true },
+            },
+          },
+          orderBy: { component: { name: 'asc' } },
         },
       },
       orderBy: { createdAt: 'desc' },
@@ -66,12 +135,62 @@ export class PayrollService {
     const otherAll = Number(dto.otherAllowances ?? 0);
     const taxDed = Number(dto.taxDeduction ?? 0);
     const otherDed = Number(dto.otherDeductions ?? 0);
+    for (const [label, val] of [
+      ['housingAllowance', housing],
+      ['transportAllowance', transport],
+      ['otherAllowances', otherAll],
+      ['taxDeduction', taxDed],
+      ['otherDeductions', otherDed],
+    ] as const) {
+      if (!Number.isFinite(val) || val < 0) {
+        throw new BadRequestException(`${label} must be a valid non-negative number`);
+      }
+    }
 
-    const totalEarnings = basic + housing + transport + otherAll;
-    const totalDeductions = taxDed + otherDed;
-    const netSalary = Math.max(0, totalEarnings - totalDeductions);
+    const componentInputs = dto.components ?? [];
+    const seenIds = new Set<string>();
+    for (const item of componentInputs) {
+      if (seenIds.has(item.componentId)) {
+        throw new BadRequestException('Duplicate salary component in structure');
+      }
+      seenIds.add(item.componentId);
+      const amt = Number(item.amount);
+      if (!Number.isFinite(amt) || amt < 0) {
+        throw new BadRequestException('Component amount must be a valid non-negative number');
+      }
+    }
 
     return this.prisma.$transaction(async (tx) => {
+      let customEarnings = 0;
+      let customDeductions = 0;
+
+      if (componentInputs.length > 0) {
+        const components = await tx.salaryComponent.findMany({
+          where: { id: { in: Array.from(seenIds) } },
+          select: { id: true, code: true, type: true, isActive: true },
+        });
+        const compMap = new Map(components.map((c) => [c.id, c]));
+        for (const item of componentInputs) {
+          const comp = compMap.get(item.componentId);
+          if (!comp) {
+            throw new NotFoundException(`Salary component ${item.componentId} not found`);
+          }
+          if (!comp.isActive) {
+            throw new UnprocessableEntityException(`Salary component ${comp.code} is inactive`);
+          }
+          const amt = Number(item.amount);
+          if (comp.type === SalaryComponentType.EARNING) {
+            customEarnings += amt;
+          } else {
+            customDeductions += amt;
+          }
+        }
+      }
+
+      const totalEarnings = basic + housing + transport + otherAll + customEarnings;
+      const totalDeductions = taxDed + otherDed + customDeductions;
+      const netSalary = Math.max(0, totalEarnings - totalDeductions);
+
       await tx.salaryStructure.updateMany({
         where: { employeeId: dto.employeeId, isActive: true },
         data: { isActive: false },
@@ -85,17 +204,34 @@ export class PayrollService {
           basicSalary: new Prisma.Decimal(basic.toFixed(2)),
           housingAllowance: new Prisma.Decimal(housing.toFixed(2)),
           transportAllowance: new Prisma.Decimal(transport.toFixed(2)),
-          otherAllowances: new Prisma.Decimal(otherAll.toFixed(2)),
+          otherAllowances: new Prisma.Decimal((otherAll + customEarnings).toFixed(2)),
           taxDeduction: new Prisma.Decimal(taxDed.toFixed(2)),
-          otherDeductions: new Prisma.Decimal(otherDed.toFixed(2)),
+          otherDeductions: new Prisma.Decimal((otherDed + customDeductions).toFixed(2)),
           totalEarnings: new Prisma.Decimal(totalEarnings.toFixed(2)),
           totalDeductions: new Prisma.Decimal(totalDeductions.toFixed(2)),
           netSalary: new Prisma.Decimal(netSalary.toFixed(2)),
           isActive: true,
+          ...(componentInputs.length > 0
+            ? {
+                lines: {
+                  create: componentInputs.map((item) => ({
+                    componentId: item.componentId,
+                    amount: new Prisma.Decimal(Number(item.amount).toFixed(2)),
+                  })),
+                },
+              }
+            : {}),
         },
         include: {
           employee: {
             select: { id: true, employeeCode: true, fullName: true },
+          },
+          lines: {
+            include: {
+              component: {
+                select: { id: true, code: true, name: true, type: true, isActive: true },
+              },
+            },
           },
         },
       });

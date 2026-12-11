@@ -3302,6 +3302,26 @@ enum EmployeeLoanStatus {
   CANCELLED
 }
 
+enum SalaryComponentType {
+  EARNING
+  DEDUCTION
+}
+
+model SalaryComponent {
+  id        String              @id @default(uuid()) @db.Uuid
+  code      String              @unique @db.VarChar(30)
+  name      String              @db.VarChar(100)
+  type      SalaryComponentType
+  isActive  Boolean             @default(true) @map("is_active")
+  createdAt DateTime            @default(now()) @map("created_at")
+  updatedAt DateTime            @updatedAt @map("updated_at")
+
+  structureLines SalaryStructureLine[]
+
+  @@index([type, isActive])
+  @@map("salary_components")
+}
+
 model SalaryStructure {
   id                  String   @id @default(uuid()) @db.Uuid
   employeeId          String   @map("employee_id") @db.Uuid
@@ -3320,10 +3340,26 @@ model SalaryStructure {
   createdAt           DateTime @default(now()) @map("created_at")
   updatedAt           DateTime @updatedAt @map("updated_at")
 
-  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  employee Employee              @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  lines    SalaryStructureLine[]
 
   @@index([employeeId, isActive])
   @@map("salary_structures")
+}
+
+model SalaryStructureLine {
+  id                String   @id @default(uuid()) @db.Uuid
+  salaryStructureId String   @map("salary_structure_id") @db.Uuid
+  componentId       String   @map("component_id") @db.Uuid
+  amount            Decimal  @db.Decimal(18, 2)
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  salaryStructure SalaryStructure @relation(fields: [salaryStructureId], references: [id], onDelete: Cascade)
+  component       SalaryComponent @relation(fields: [componentId], references: [id], onDelete: Restrict)
+
+  @@unique([salaryStructureId, componentId])
+  @@index([componentId])
+  @@map("salary_structure_lines")
 }
 
 model SalaryAdvance {

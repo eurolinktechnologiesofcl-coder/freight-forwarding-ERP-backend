@@ -144,6 +144,26 @@ describe('PayrollService (HRP-04 to HRP-08)', () => {
       accountingConfig: {
         findFirst: vi.fn().mockResolvedValue({ baseCurrencyId: 'cur-usd' }),
       },
+      $executeRaw: vi.fn().mockResolvedValue(1),
+      $queryRaw: vi
+        .fn()
+        .mockResolvedValueOnce([
+          {
+            id: 'fy-1',
+            status: 'OPEN',
+            start_date: new Date('2026-01-01T00:00:00.000Z'),
+            end_date: new Date('2026-12-31T00:00:00.000Z'),
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            id: 'per-1',
+            fiscal_year_id: 'fy-1',
+            status: 'OPEN',
+            start_date: new Date('2026-12-01T00:00:00.000Z'),
+            end_date: new Date('2026-12-31T00:00:00.000Z'),
+          },
+        ]),
       accountingPeriod: {
         findFirst: vi
           .fn()
@@ -214,5 +234,73 @@ describe('PayrollService (HRP-04 to HRP-08)', () => {
       }),
     );
     expect(posted.status).toBe(PayrollRunStatus.POSTED);
+  });
+
+  it('creates custom salary components and computes configurable earnings/deductions totals in upsertSalaryStructure', async () => {
+    const compEarnId = '77777777-7777-4777-8777-777777777777';
+    const compDedId = '88888888-8888-4888-8888-888888888888';
+
+    const txMock = {
+      salaryComponent: {
+        create: vi.fn().mockResolvedValue({
+          id: compEarnId,
+          code: 'FOOD',
+          name: 'Food Allowance',
+          type: 'EARNING',
+          isActive: true,
+        }),
+        findMany: vi.fn().mockResolvedValue([
+          { id: compEarnId, code: 'FOOD', type: 'EARNING', isActive: true },
+          { id: compDedId, code: 'SOC', type: 'DEDUCTION', isActive: true },
+        ]),
+      },
+      salaryStructure: {
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+        create: vi.fn().mockImplementation(async ({ data }) => ({
+          id: 'ss-1',
+          ...data,
+        })),
+      },
+      auditLog: { create: vi.fn().mockResolvedValue({}) },
+    };
+
+    const prismaMock = {
+      salaryComponent: {
+        findUnique: vi.fn().mockResolvedValueOnce(null),
+      },
+      employee: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: employeeId,
+          employeeCode: 'EMP-0001',
+        }),
+      },
+      $transaction: vi.fn(async (cb: (tx: typeof txMock) => unknown) => cb(txMock)),
+    };
+
+    const service = new PayrollService(prismaMock as unknown as PrismaService);
+
+    const comp = await service.createSalaryComponent(
+      { code: 'FOOD', name: 'Food Allowance', type: 'EARNING' },
+      creatorId,
+    );
+    expect(comp.code).toBe('FOOD');
+
+    const structure = await service.upsertSalaryStructure(
+      {
+        employeeId,
+        effectiveFrom: '2026-12-11',
+        currencyCode: 'KWD',
+        basicSalary: '1000',
+        components: [
+          { componentId: compEarnId, amount: '150' },
+          { componentId: compDedId, amount: '50' },
+        ],
+      },
+      creatorId,
+    );
+
+    expect(structure.totalEarnings).toEqual(new Prisma.Decimal('1150.00'));
+    expect(structure.totalDeductions).toEqual(new Prisma.Decimal('50.00'));
+    expect(structure.netSalary).toEqual(new Prisma.Decimal('1100.00'));
   });
 });
