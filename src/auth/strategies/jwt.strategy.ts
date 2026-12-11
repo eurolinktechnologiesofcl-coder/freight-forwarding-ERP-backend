@@ -57,8 +57,12 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       },
     });
 
-    if (!user || !user.isActive) {
+    if (!user) {
       throw new UnauthorizedException('Unauthorized');
+    }
+
+    if (!user.isActive) {
+      throw new UnauthorizedException('This account is deactivated by the admin');
     }
 
     return {

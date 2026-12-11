@@ -116,6 +116,8 @@ describe('JwtStrategy', () => {
         email: 'inactive@example.com',
         roles: [],
       }),
-    ).rejects.toThrow(UnauthorizedException);
+    ).rejects.toThrow(
+      new UnauthorizedException('This account is deactivated by the admin'),
+    );
   });
 });
