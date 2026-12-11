@@ -70,7 +70,12 @@ interface LockedLeadRow {
   origin: string;
   destination: string;
   mode: TransportMode;
+  incoterm_id: string | null;
   cargo_description: string | null;
+  commodity_description: string | null;
+  weight: Prisma.Decimal | null;
+  package_count: number | null;
+  package_dimensions: Prisma.JsonValue | null;
   notes: string | null;
   country_id: string;
   state_id: string | null;
@@ -113,7 +118,12 @@ const LEAD_SELECT = {
   origin: true,
   destination: true,
   mode: true,
+  incotermId: true,
   cargoDescription: true,
+  commodityDescription: true,
+  weight: true,
+  packageCount: true,
+  packageDimensions: true,
   notes: true,
   countryId: true,
   stateId: true,
@@ -131,6 +141,9 @@ const LEAD_SELECT = {
   },
   city: {
     select: { id: true, stateId: true, name: true, isActive: true },
+  },
+  incoterm: {
+    select: { id: true, code: true, name: true },
   },
   assignedTo: {
     select: { id: true, name: true, email: true, isActive: true },
@@ -152,10 +165,14 @@ export class LeadsService {
     const stateId = dto.stateId ?? null;
     const cityId = dto.cityId ?? null;
     const assignedToId = dto.assignedToId ?? null;
+    const incotermId = dto.incotermId ?? null;
 
     // Stage 1: Lock geography & user FOR SHARE, create Lead, claim QUEUED LeadEmailLogs
     const stage1 = await this.prisma.$transaction(async (tx) => {
       await this.lockAndValidateGeography(tx, { countryId, stateId, cityId });
+      if (incotermId) {
+        await this.lockAndValidateActiveIncoterm(tx, incotermId);
+      }
       if (assignedToId) {
         await this.lockAndValidateActiveUser(tx, assignedToId);
       }
@@ -169,7 +186,20 @@ export class LeadsService {
           origin: dto.origin.trim(),
           destination: dto.destination.trim(),
           mode: dto.mode,
+          incotermId,
           cargoDescription: dto.cargoDescription ?? null,
+          commodityDescription: dto.commodityDescription ?? null,
+          weight:
+            dto.weight !== undefined && dto.weight !== null
+              ? new Prisma.Decimal(dto.weight)
+              : null,
+          packageCount: dto.packageCount ?? null,
+          packageDimensions:
+            dto.packageDimensions === undefined
+              ? undefined
+              : dto.packageDimensions === null
+                ? Prisma.JsonNull
+                : (dto.packageDimensions as unknown as Prisma.InputJsonValue),
           notes: dto.notes ?? null,
           countryId,
           stateId,
@@ -440,16 +470,48 @@ export class LeadsService {
             ? dto.destination.trim()
             : locked.destination,
         mode: dto.mode !== undefined ? dto.mode : locked.mode,
+        incotermId:
+          dto.incotermId !== undefined ? dto.incotermId : locked.incoterm_id,
         cargoDescription:
           dto.cargoDescription !== undefined
             ? dto.cargoDescription
             : locked.cargo_description,
+        commodityDescription:
+          dto.commodityDescription !== undefined
+            ? dto.commodityDescription
+            : locked.commodity_description,
+        weight:
+          dto.weight !== undefined
+            ? dto.weight === null
+              ? null
+              : new Prisma.Decimal(dto.weight)
+            : locked.weight,
+        packageCount:
+          dto.packageCount !== undefined
+            ? dto.packageCount
+            : locked.package_count,
+        packageDimensions:
+          dto.packageDimensions !== undefined
+            ? dto.packageDimensions === null
+              ? Prisma.JsonNull
+              : (dto.packageDimensions as unknown as Prisma.InputJsonValue)
+            : locked.package_dimensions === null
+              ? Prisma.JsonNull
+              : (locked.package_dimensions as Prisma.InputJsonValue),
         notes: dto.notes !== undefined ? dto.notes : locked.notes,
         countryId: nextCountryId,
         stateId: nextStateId,
         cityId: nextCityId,
         assignedToId: nextAssignedToId,
       };
+
+      if (
+        dto.incotermId !== undefined &&
+        dto.incotermId !== null &&
+        dto.incotermId !== locked.incoterm_id
+      ) {
+        await this.lockAndValidateActiveIncoterm(tx, dto.incotermId);
+      }
 
       const currentValues = {
         customerName: locked.customer_name,
@@ -459,7 +521,12 @@ export class LeadsService {
         origin: locked.origin,
         destination: locked.destination,
         mode: locked.mode,
+        incotermId: locked.incoterm_id,
         cargoDescription: locked.cargo_description,
+        commodityDescription: locked.commodity_description,
+        weight: locked.weight,
+        packageCount: locked.package_count,
+        packageDimensions: locked.package_dimensions,
         notes: locked.notes,
         countryId: locked.country_id,
         stateId: locked.state_id,
@@ -915,8 +982,15 @@ export class LeadsService {
             originPortId: dto.originPortId ?? null,
             destinationPortId: dto.destinationPortId ?? null,
             mode: lead.mode,
-            incotermId: dto.incotermId ?? null,
+            incotermId: dto.incotermId ?? lead.incoterm_id ?? null,
             cargoDescription: lead.cargo_description,
+            commodityDescription: lead.commodity_description,
+            weight: lead.weight,
+            packageCount: lead.package_count,
+            packageDimensions:
+              lead.package_dimensions === null
+                ? Prisma.JsonNull
+                : (lead.package_dimensions as Prisma.InputJsonValue),
             assignedToId: dto.assignedToId ?? lead.assigned_to_id,
             createdById: actorId,
           },
@@ -1311,7 +1385,12 @@ export class LeadsService {
         origin,
         destination,
         mode,
+        incoterm_id,
         cargo_description,
+        commodity_description,
+        weight,
+        package_count,
+        package_dimensions,
         notes,
         country_id,
         state_id,
@@ -1395,6 +1474,24 @@ export class LeadsService {
           `City ${refs.cityId} does not belong to country ${refs.countryId}`,
         );
       }
+    }
+  }
+
+  private async lockAndValidateActiveIncoterm(
+    tx: Prisma.TransactionClient,
+    incotermId: string,
+  ) {
+    const rows = await tx.$queryRaw<LockedActiveRow[]>`
+      SELECT id, is_active FROM incoterms WHERE id = ${incotermId}::uuid FOR SHARE
+    `;
+    const row = rows[0];
+    if (!row) {
+      throw new NotFoundException(`Incoterm ${incotermId} not found`);
+    }
+    if (!row.is_active) {
+      throw new UnprocessableEntityException(
+        `Incoterm ${incotermId} is inactive`,
+      );
     }
   }
 

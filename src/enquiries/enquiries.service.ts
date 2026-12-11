@@ -47,6 +47,10 @@ interface LockedEnquiryRow {
   mode: TransportMode;
   incoterm_id: string | null;
   cargo_description: string | null;
+  commodity_description: string | null;
+  weight: Prisma.Decimal | null;
+  package_count: number | null;
+  package_dimensions: Prisma.JsonValue | null;
   status: EnquiryStatus;
   assigned_to_id: string | null;
 }
@@ -61,6 +65,10 @@ const ENQUIRY_LIST_SELECT = {
   mode: true,
   incotermId: true,
   cargoDescription: true,
+  commodityDescription: true,
+  weight: true,
+  packageCount: true,
+  packageDimensions: true,
   status: true,
   assignedToId: true,
   createdById: true,
@@ -88,8 +96,13 @@ const ENQUIRY_LIST_SELECT = {
       destination: true,
       mode: true,
       cargoDescription: true,
+      commodityDescription: true,
+      weight: true,
+      packageCount: true,
+      packageDimensions: true,
       notes: true,
       status: true,
+      incoterm: { select: { id: true, code: true, name: true } },
       country: { select: { id: true, code: true, name: true } },
       state: { select: { id: true, name: true } },
       city: { select: { id: true, name: true } },
@@ -122,8 +135,13 @@ const ENQUIRY_DETAIL_SELECT = {
       destination: true,
       mode: true,
       cargoDescription: true,
+      commodityDescription: true,
+      weight: true,
+      packageCount: true,
+      packageDimensions: true,
       notes: true,
       status: true,
+      incoterm: { select: { id: true, code: true, name: true } },
       country: { select: { id: true, code: true, name: true } },
       state: { select: { id: true, name: true } },
       city: { select: { id: true, name: true } },
@@ -193,7 +211,12 @@ export class EnquiriesService {
           id: string;
           status: LeadStatus;
           mode: TransportMode;
+          incoterm_id: string | null;
           cargo_description: string | null;
+          commodity_description: string | null;
+          weight: Prisma.Decimal | null;
+          package_count: number | null;
+          package_dimensions: Prisma.JsonValue | null;
         } | null = null;
 
         if (leadId) {
@@ -202,10 +225,24 @@ export class EnquiriesService {
               id: string;
               status: LeadStatus;
               mode: TransportMode;
+              incoterm_id: string | null;
               cargo_description: string | null;
+              commodity_description: string | null;
+              weight: Prisma.Decimal | null;
+              package_count: number | null;
+              package_dimensions: Prisma.JsonValue | null;
             }>
           >`
-            SELECT id, status, mode, cargo_description
+            SELECT
+              id,
+              status,
+              mode,
+              incoterm_id,
+              cargo_description,
+              commodity_description,
+              weight,
+              package_count,
+              package_dimensions
             FROM leads
             WHERE id = ${leadId}::uuid
             FOR UPDATE
@@ -238,6 +275,33 @@ export class EnquiriesService {
           dto.cargoDescription !== undefined
             ? dto.cargoDescription
             : (leadRow?.cargo_description ?? null);
+        const resolvedCommodity =
+          dto.commodityDescription !== undefined
+            ? dto.commodityDescription
+            : (leadRow?.commodity_description ?? null);
+        const resolvedIncotermId =
+          dto.incotermId !== undefined
+            ? dto.incotermId
+            : (leadRow?.incoterm_id ?? null);
+        const resolvedWeight =
+          dto.weight !== undefined
+            ? dto.weight === null
+              ? null
+              : new Prisma.Decimal(dto.weight)
+            : (leadRow?.weight ?? null);
+        const resolvedPackageCount =
+          dto.packageCount !== undefined
+            ? dto.packageCount
+            : (leadRow?.package_count ?? null);
+        const resolvedPackageDimensions =
+          dto.packageDimensions !== undefined
+            ? dto.packageDimensions === null
+              ? Prisma.JsonNull
+              : (dto.packageDimensions as unknown as Prisma.InputJsonValue)
+            : leadRow?.package_dimensions === null ||
+                leadRow?.package_dimensions === undefined
+              ? Prisma.JsonNull
+              : (leadRow.package_dimensions as Prisma.InputJsonValue);
 
         const duplicateNo = await tx.salesEnquiry.findUnique({
           where: { enquiryNo },
@@ -257,8 +321,12 @@ export class EnquiriesService {
             originPortId: dto.originPortId ?? null,
             destinationPortId: dto.destinationPortId ?? null,
             mode: resolvedMode,
-            incotermId: dto.incotermId ?? null,
+            incotermId: resolvedIncotermId,
             cargoDescription: resolvedCargo,
+            commodityDescription: resolvedCommodity,
+            weight: resolvedWeight,
+            packageCount: resolvedPackageCount,
+            packageDimensions: resolvedPackageDimensions,
             assignedToId: dto.assignedToId ?? null,
             createdById: actorId,
           },
@@ -471,6 +539,41 @@ export class EnquiriesService {
         updateData.cargoDescription = dto.cargoDescription;
         beforeDiff.cargoDescription = locked.cargo_description;
         afterDiff.cargoDescription = dto.cargoDescription;
+      }
+
+      if (
+        dto.commodityDescription !== undefined &&
+        dto.commodityDescription !== locked.commodity_description
+      ) {
+        updateData.commodityDescription = dto.commodityDescription;
+        beforeDiff.commodityDescription = locked.commodity_description;
+        afterDiff.commodityDescription = dto.commodityDescription;
+      }
+
+      if (dto.weight !== undefined) {
+        const nextWeight =
+          dto.weight === null ? null : new Prisma.Decimal(dto.weight);
+        updateData.weight = nextWeight;
+        beforeDiff.weight = locked.weight;
+        afterDiff.weight = nextWeight;
+      }
+
+      if (
+        dto.packageCount !== undefined &&
+        dto.packageCount !== locked.package_count
+      ) {
+        updateData.packageCount = dto.packageCount;
+        beforeDiff.packageCount = locked.package_count;
+        afterDiff.packageCount = dto.packageCount;
+      }
+
+      if (dto.packageDimensions !== undefined) {
+        updateData.packageDimensions =
+          dto.packageDimensions === null
+            ? Prisma.JsonNull
+            : (dto.packageDimensions as unknown as Prisma.InputJsonValue);
+        beforeDiff.packageDimensions = locked.package_dimensions;
+        afterDiff.packageDimensions = dto.packageDimensions;
       }
 
       if (Object.keys(updateData).length === 0) {
@@ -703,6 +806,10 @@ export class EnquiriesService {
         mode,
         incoterm_id,
         cargo_description,
+        commodity_description,
+        weight,
+        package_count,
+        package_dimensions,
         status,
         assigned_to_id
       FROM sales_enquiries

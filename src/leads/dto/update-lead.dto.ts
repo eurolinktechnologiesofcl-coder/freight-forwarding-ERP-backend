@@ -1,14 +1,21 @@
 import { TransportMode } from '@prisma/client';
-import { Transform } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
+  IsArray,
   IsEmail,
   IsEnum,
+  IsInt,
   IsNotEmpty,
+  IsNumber,
   IsOptional,
   IsString,
   IsUUID,
   MaxLength,
+  Min,
+  ValidateIf,
+  ValidateNested,
 } from 'class-validator';
+import { PackageDimensionItemDto } from './package-dimension-item.dto.js';
 
 export class UpdateLeadDto {
   @IsOptional()
@@ -67,11 +74,44 @@ export class UpdateLeadDto {
   mode?: TransportMode;
 
   @IsOptional()
+  @ValidateIf((_, value: unknown) => value !== null)
+  @IsUUID()
+  incotermId?: string | null;
+
+  @IsOptional()
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() : value,
   )
   @IsString()
   cargoDescription?: string | null;
+
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
+  commodityDescription?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_, value: unknown) => value !== null && value !== '')
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  weight?: number | null;
+
+  @IsOptional()
+  @ValidateIf((_, value: unknown) => value !== null && value !== '')
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  packageCount?: number | null;
+
+  @IsOptional()
+  @ValidateIf((_, value: unknown) => value !== null)
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => PackageDimensionItemDto)
+  packageDimensions?: PackageDimensionItemDto[] | null;
 
   @IsOptional()
   @Transform(({ value }: { value: unknown }) =>

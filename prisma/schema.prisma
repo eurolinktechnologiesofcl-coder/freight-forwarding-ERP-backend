@@ -518,6 +518,7 @@ model Incoterm {
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
+  leads     Lead[]
   enquiries SalesEnquiry[]
   bookings  Booking[]
 
@@ -1197,21 +1198,27 @@ model Lead {
   contactPhone     String?       @map("contact_phone") @db.VarChar(50)
   origin           String        @db.VarChar(200)
   destination      String        @db.VarChar(200)
-  mode             TransportMode
-  cargoDescription String?       @map("cargo_description") @db.Text
-  notes            String?       @db.Text
-  countryId        String        @map("country_id") @db.Uuid
-  stateId          String?       @map("state_id") @db.Uuid
-  cityId           String?       @map("city_id") @db.Uuid
-  status           LeadStatus    @default(NEW)
-  assignedToId     String?       @map("assigned_to_id") @db.Uuid
-  createdById      String?       @map("created_by_id") @db.Uuid
-  createdAt        DateTime      @default(now()) @map("created_at")
-  updatedAt        DateTime      @updatedAt @map("updated_at")
+  mode                 TransportMode
+  incotermId           String?       @map("incoterm_id") @db.Uuid
+  cargoDescription     String?       @map("cargo_description") @db.Text
+  commodityDescription String?       @map("commodity_description") @db.Text
+  weight               Decimal?      @db.Decimal(18, 3)
+  packageCount         Int?          @map("package_count")
+  packageDimensions    Json?         @map("package_dimensions")
+  notes                String?       @db.Text
+  countryId            String        @map("country_id") @db.Uuid
+  stateId              String?       @map("state_id") @db.Uuid
+  cityId               String?       @map("city_id") @db.Uuid
+  status               LeadStatus    @default(NEW)
+  assignedToId         String?       @map("assigned_to_id") @db.Uuid
+  createdById          String?       @map("created_by_id") @db.Uuid
+  createdAt            DateTime      @default(now()) @map("created_at")
+  updatedAt            DateTime      @updatedAt @map("updated_at")
 
   country    Country        @relation(fields: [countryId], references: [id], onDelete: Restrict)
   state      State?         @relation(fields: [stateId], references: [id], onDelete: Restrict)
   city       City?          @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  incoterm   Incoterm?      @relation(fields: [incotermId], references: [id], onDelete: Restrict)
   assignedTo User?          @relation("LeadAssignedTo", fields: [assignedToId], references: [id], onDelete: SetNull)
   createdBy  User?          @relation("LeadCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   emailLogs  LeadEmailLog[]
@@ -1252,9 +1259,13 @@ model SalesEnquiry {
   originPortId      String?       @map("origin_port_id") @db.Uuid
   destinationPortId String?       @map("destination_port_id") @db.Uuid
   mode              TransportMode
-  incotermId        String?       @map("incoterm_id") @db.Uuid
-  cargoDescription  String?       @map("cargo_description") @db.Text
-  status            EnquiryStatus @default(OPEN)
+  incotermId           String?       @map("incoterm_id") @db.Uuid
+  cargoDescription     String?       @map("cargo_description") @db.Text
+  commodityDescription String?       @map("commodity_description") @db.Text
+  weight               Decimal?      @db.Decimal(18, 3)
+  packageCount         Int?          @map("package_count")
+  packageDimensions    Json?         @map("package_dimensions")
+  status               EnquiryStatus @default(OPEN)
   assignedToId      String?       @map("assigned_to_id") @db.Uuid
   createdById       String?       @map("created_by_id") @db.Uuid
   createdAt         DateTime      @default(now()) @map("created_at")
