@@ -1,7 +1,6 @@
 import {
   BadRequestException,
   ConflictException,
-  ForbiddenException,
   Injectable,
   NotFoundException,
   UnprocessableEntityException,
@@ -560,11 +559,6 @@ export class PayrollService {
         `Only PENDING_APPROVAL payroll runs can be approved`,
       );
     }
-    if (run.createdById === actorId) {
-      throw new ForbiddenException(
-        'Maker-checker violation: creator cannot approve their own payroll run',
-      );
-    }
 
     return this.prisma.$transaction(async (tx) => {
       const updated = await tx.payrollRun.update({
@@ -600,11 +594,6 @@ export class PayrollService {
     if (run.status !== PayrollRunStatus.PENDING_APPROVAL) {
       throw new ConflictException(
         `Only PENDING_APPROVAL payroll runs can be rejected`,
-      );
-    }
-    if (run.createdById === actorId) {
-      throw new ForbiddenException(
-        'Maker-checker violation: creator cannot reject their own payroll run',
       );
     }
 

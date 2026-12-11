@@ -1,4 +1,3 @@
-import { ForbiddenException } from '@nestjs/common';
 import {
   EmployeeLoanStatus,
   JournalEntryStatus,
@@ -124,7 +123,7 @@ describe('PayrollService (HRP-04 to HRP-08)', () => {
     expect(Number(run.totalNet)).toBe(3750);
   });
 
-  it('enforces maker-checker on approvePayrollRun and posts PAYROLL journal to GL', async () => {
+  it('allows creator to approve their own payroll run and posts PAYROLL journal to GL', async () => {
     const txMock = {
       payrollRun: {
         findUnique: vi.fn().mockResolvedValue({
@@ -206,15 +205,26 @@ describe('PayrollService (HRP-04 to HRP-08)', () => {
           status: PayrollRunStatus.PENDING_APPROVAL,
           createdById: creatorId,
         }),
+        update: vi.fn().mockResolvedValue({
+          id: runId,
+          status: PayrollRunStatus.APPROVED,
+        }),
       },
       $transaction: vi.fn(async (cb: (tx: typeof txMock) => unknown) => cb(txMock)),
     };
+    txMock.payrollRun.update.mockResolvedValueOnce({
+      id: runId,
+      status: PayrollRunStatus.APPROVED,
+    });
 
     const service = new PayrollService(prismaMock as unknown as PrismaService);
 
-    await expect(
-      service.approvePayrollRun(runId, {}, creatorId),
-    ).rejects.toThrow(ForbiddenException);
+    const selfApproved = await service.approvePayrollRun(
+      runId,
+      { comment: 'Self approved' },
+      creatorId,
+    );
+    expect(selfApproved.status).toBe(PayrollRunStatus.APPROVED);
 
     const posted = await service.postPayrollToGl(
       runId,
