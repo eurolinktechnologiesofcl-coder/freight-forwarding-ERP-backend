@@ -255,6 +255,8 @@ export class VendorsService {
           throw new ConflictException(`Vendor with code ${code} already exists`);
         }
 
+        const normalizedEmail = await this.assertVendorEmailUnique(tx, email);
+
         const created = await tx.vendor.create({
           data: {
             code,
@@ -262,7 +264,7 @@ export class VendorsService {
             companyName,
             vendorType,
             contactPerson,
-            email,
+            email: normalizedEmail,
             phone,
             address,
             notes,
@@ -450,6 +452,11 @@ export class VendorsService {
           }
         }
 
+        const nextEmail =
+          dto.email !== undefined
+            ? await this.assertVendorEmailUnique(tx, dto.email, id)
+            : locked.email;
+
         const nextValues = {
           code: nextCode,
           name: dto.name !== undefined ? dto.name.trim() : locked.name,
@@ -463,7 +470,7 @@ export class VendorsService {
             dto.contactPerson !== undefined
               ? dto.contactPerson
               : locked.contact_person,
-          email: dto.email !== undefined ? dto.email : locked.email,
+          email: nextEmail,
           phone: dto.phone !== undefined ? dto.phone : locked.phone,
           address: dto.address !== undefined ? dto.address : locked.address,
           notes: dto.notes !== undefined ? dto.notes : locked.notes,
@@ -1240,6 +1247,8 @@ export class VendorsService {
         throw new UnprocessableEntityException(`Vendor ${vendorId} is inactive`);
       }
 
+      await this.assertVendorEmailUnique(tx, normalizedEmail, vendorId);
+
       const emailRows = await this.lockVendorEmailsForUpdate(tx, vendorId);
       const existing = emailRows.find(
         (r) => r.email.toLowerCase() === normalizedEmail,
@@ -1310,6 +1319,9 @@ export class VendorsService {
 
       const nextEmail =
         dto.email !== undefined ? dto.email.trim().toLowerCase() : target.email;
+      if (dto.email !== undefined) {
+        await this.assertVendorEmailUnique(tx, nextEmail, vendorId);
+      }
       if (
         nextEmail !== target.email.toLowerCase() &&
         emailRows.some(
@@ -1557,6 +1569,49 @@ export class VendorsService {
         data: { isPrimary: false },
       });
     }
+  }
+
+  private async assertVendorEmailUnique(
+    tx: Prisma.TransactionClient,
+    rawEmail: string | null | undefined,
+    excludeVendorId?: string,
+  ): Promise<string | null> {
+    const trimmed = rawEmail?.trim();
+    if (!trimmed) {
+      return null;
+    }
+    const normalizedEmail = trimmed.toLowerCase();
+
+    const existingVendor = await tx.vendor.findFirst({
+      where: {
+        ...(excludeVendorId ? { id: { not: excludeVendorId } } : {}),
+        email: { equals: normalizedEmail, mode: 'insensitive' },
+      },
+      select: { id: true, name: true },
+    });
+    if (existingVendor) {
+      throw new ConflictException(
+        `This email ID already exists in ${existingVendor.name}`,
+      );
+    }
+
+    const existingAdditional = await tx.vendorEmail.findFirst({
+      where: {
+        isActive: true,
+        ...(excludeVendorId ? { vendorId: { not: excludeVendorId } } : {}),
+        email: { equals: normalizedEmail, mode: 'insensitive' },
+      },
+      select: {
+        vendor: { select: { name: true } },
+      },
+    });
+    if (existingAdditional) {
+      throw new ConflictException(
+        `This email ID already exists in ${existingAdditional.vendor.name}`,
+      );
+    }
+
+    return normalizedEmail;
   }
 
   private async lockVendorCoveragesForUpdate(

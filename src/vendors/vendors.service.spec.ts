@@ -23,9 +23,16 @@ describe('VendorsService & VendorRateCardsService', () => {
     $queryRaw: ReturnType<typeof vi.fn>;
     vendor: {
       findUnique: ReturnType<typeof vi.fn>;
+      findFirst: ReturnType<typeof vi.fn>;
       findUniqueOrThrow: ReturnType<typeof vi.fn>;
       create: ReturnType<typeof vi.fn>;
       update: ReturnType<typeof vi.fn>;
+    };
+    vendorEmail: {
+      findFirst: ReturnType<typeof vi.fn>;
+      create: ReturnType<typeof vi.fn>;
+      update: ReturnType<typeof vi.fn>;
+      updateMany: ReturnType<typeof vi.fn>;
     };
     vendorCurrency: {
       create: ReturnType<typeof vi.fn>;
@@ -72,9 +79,16 @@ describe('VendorsService & VendorRateCardsService', () => {
       $queryRaw: vi.fn().mockResolvedValue([]),
       vendor: {
         findUnique: vi.fn().mockResolvedValue(null),
+        findFirst: vi.fn().mockResolvedValue(null),
         findUniqueOrThrow: vi.fn(),
         create: vi.fn(),
         update: vi.fn(),
+      },
+      vendorEmail: {
+        findFirst: vi.fn().mockResolvedValue(null),
+        create: vi.fn(),
+        update: vi.fn(),
+        updateMany: vi.fn(),
       },
       vendorCurrency: {
         create: vi.fn(),
@@ -328,5 +342,71 @@ describe('VendorsService & VendorRateCardsService', () => {
     await vendorsService.updateVendor(vendorId, {}, actorId);
     expect(txMock.vendor.update).not.toHaveBeenCalled();
     expect(txMock.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects creating a vendor when email already exists on another vendor primary email', async () => {
+    txMock.vendor.findFirst.mockResolvedValueOnce({
+      id: '99999999-9999-4999-8999-999999999991',
+      name: 'test agent',
+    });
+
+    await expect(
+      vendorsService.createVendor(
+        {
+          code: 'VEND-NEW',
+          name: 'vendor 2',
+          email: '  VarshaSuresh3001@gmail.com ',
+        },
+        actorId,
+      ),
+    ).rejects.toThrow(
+      new ConflictException('This email ID already exists in test agent'),
+    );
+  });
+
+  it('rejects creating a vendor when email already exists in another vendor additional emails', async () => {
+    txMock.vendor.findFirst.mockResolvedValueOnce(null);
+    txMock.vendorEmail.findFirst.mockResolvedValueOnce({
+      vendor: { name: 'Global Maritime' },
+    });
+
+    await expect(
+      vendorsService.createVendor(
+        {
+          code: 'VEND-NEW2',
+          name: 'vendor 3',
+          email: 'ops@globalmaritime.com',
+        },
+        actorId,
+      ),
+    ).rejects.toThrow(
+      new ConflictException('This email ID already exists in Global Maritime'),
+    );
+  });
+
+  it('rejects adding an additional email that belongs to another vendor', async () => {
+    txMock.$queryRaw.mockResolvedValueOnce([
+      {
+        id: vendorId,
+        code: 'V1',
+        name: 'Vendor 1',
+        vendor_type: VendorType.AGENT,
+        is_active: true,
+      },
+    ]);
+    txMock.vendor.findFirst.mockResolvedValueOnce({
+      id: '99999999-9999-4999-8999-999999999991',
+      name: 'Other Agent',
+    });
+
+    await expect(
+      vendorsService.addVendorEmail(
+        vendorId,
+        { email: 'shared@agent.com' },
+        actorId,
+      ),
+    ).rejects.toThrow(
+      new ConflictException('This email ID already exists in Other Agent'),
+    );
   });
 });
