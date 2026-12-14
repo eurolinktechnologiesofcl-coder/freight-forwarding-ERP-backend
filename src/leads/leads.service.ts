@@ -865,6 +865,10 @@ export class LeadsService {
         destination: lead.destination,
         mode: lead.mode,
         cargoDescription: lead.cargo_description,
+        commodityDescription: lead.commodity_description,
+        weight: lead.weight,
+        packageCount: lead.package_count,
+        packageDimensions: lead.package_dimensions,
         notes: lead.notes,
       });
 
@@ -1038,7 +1042,14 @@ export class LeadsService {
       origin: string;
       destination: string;
       mode: TransportMode;
+      incoterm?: { code: string; name: string } | null;
       cargoDescription: string | null;
+      commodityDescription?: string | null;
+      weight?: Prisma.Decimal | number | string | null;
+      packageCount?: number | null;
+      packageDimensions?: unknown;
+      country?: { name: string } | null;
+      state?: { name: string } | null;
       notes: string | null;
     },
     matchedAgents: MatchedAgentResult[],
@@ -1345,6 +1356,24 @@ export class LeadsService {
     return { user: { id: user.id, email: user.email }, error: null };
   }
 
+  private formatPackageDimensions(raw: unknown): string {
+    if (!Array.isArray(raw) || raw.length === 0) {
+      return 'N/A';
+    }
+    const formatted = raw
+      .map((item, idx) => {
+        if (!item || typeof item !== 'object') return null;
+        const pkg = item as Record<string, unknown>;
+        const l = pkg.length ?? pkg.l ?? '';
+        const w = pkg.width ?? pkg.w ?? '';
+        const h = pkg.height ?? pkg.h ?? '';
+        const unit = typeof pkg.unit === 'string' && pkg.unit ? pkg.unit : 'cm';
+        return `Pkg #${idx + 1}: ${l} x ${w} x ${h} ${unit}`;
+      })
+      .filter((v): v is string => Boolean(v));
+    return formatted.length > 0 ? formatted.join('; ') : 'N/A';
+  }
+
   private buildTemplateVariables(lead: {
     id: string;
     customerName: string;
@@ -1354,9 +1383,24 @@ export class LeadsService {
     origin: string;
     destination: string;
     mode: TransportMode;
+    incoterm?: { code: string; name: string } | null;
     cargoDescription: string | null;
+    commodityDescription?: string | null;
+    weight?: Prisma.Decimal | number | string | null;
+    packageCount?: number | null;
+    packageDimensions?: unknown;
+    country?: { name: string } | null;
+    state?: { name: string } | null;
     notes: string | null;
   }): Record<string, string> {
+    const territoryParts = [lead.country?.name, lead.state?.name].filter(
+      (part): part is string => Boolean(part && part.trim()),
+    );
+    const weightText =
+      lead.weight !== null && lead.weight !== undefined && String(lead.weight) !== ''
+        ? `${String(lead.weight)} kg`
+        : 'N/A';
+
     return {
       leadId: lead.id,
       customerName: lead.customerName,
@@ -1365,9 +1409,20 @@ export class LeadsService {
       contactPhone: lead.contactPhone ?? '',
       origin: lead.origin,
       destination: lead.destination,
+      matchingTerritory: territoryParts.length > 0 ? territoryParts.join(', ') : 'N/A',
       mode: lead.mode,
-      cargoDescription: lead.cargoDescription ?? '',
-      notes: lead.notes ?? '',
+      incoterm: lead.incoterm
+        ? `${lead.incoterm.code} - ${lead.incoterm.name}`
+        : 'N/A',
+      cargoDescription: lead.cargoDescription ?? 'N/A',
+      commodityDescription: lead.commodityDescription ?? 'N/A',
+      weight: weightText,
+      packageCount:
+        lead.packageCount !== null && lead.packageCount !== undefined
+          ? String(lead.packageCount)
+          : 'N/A',
+      packageDimensions: this.formatPackageDimensions(lead.packageDimensions),
+      notes: lead.notes ?? 'N/A',
     };
   }
 
