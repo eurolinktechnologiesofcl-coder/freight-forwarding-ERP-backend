@@ -1,3 +1,8 @@
+import {
+  APEX_LOGO_BBOX,
+  buildApexLogoPdfObjects,
+} from './apex-logo-pdf.util.js';
+
 export interface CustomerQuotationPdfInput {
   quotationNo: string;
   versionNo: number;
@@ -174,9 +179,14 @@ export function buildCustomerQuotationPdf(
     );
   };
 
-  // Header
-  drawText('APEX GLOBAL', marginX, 795, 16, true, 0.05, 0.11, 0.17);
-  drawText('LOGISTICS', marginX + 22, 783, 8, true, 0.35, 0.38, 0.44);
+  // Header: Vector Apex Global Logistics Logo (top-left)
+  const headerLogoTargetW = 128;
+  const headerScale = headerLogoTargetW / APEX_LOGO_BBOX.width;
+  const headerTx = marginX - APEX_LOGO_BBOX.minX * headerScale;
+  const headerTy = 746 - APEX_LOGO_BBOX.minY * headerScale;
+  commands.push(
+    `q ${headerScale.toFixed(6)} 0 0 ${headerScale.toFixed(6)} ${headerTx.toFixed(2)} ${headerTy.toFixed(2)} cm /ApexLogo Do Q`,
+  );
 
   drawText('QUOTATION', 252, 756, 15, true, 0.05, 0.11, 0.17);
 
@@ -372,27 +382,47 @@ export function buildCustomerQuotationPdf(
     6.5,
   );
 
+  // Small logo in bottom-right footer (matching company template)
+  const footerLogoTargetW = 72;
+  const footerScale = footerLogoTargetW / APEX_LOGO_BBOX.width;
+  const footerTx = 472 - APEX_LOGO_BBOX.minX * footerScale;
+  const footerTy = Math.max(24, footerY - 94) - APEX_LOGO_BBOX.minY * footerScale;
+  commands.push(
+    `q ${footerScale.toFixed(6)} 0 0 ${footerScale.toFixed(6)} ${footerTx.toFixed(2)} ${footerTy.toFixed(2)} cm /ApexLogo Do Q`,
+  );
+
+  const logoResult = buildApexLogoPdfObjects(7);
   const stream = commands.join('\n');
-  const objects = [
-    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
-    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
-    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>\nendobj\n',
-    '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
-    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n',
-    `6 0 obj\n<< /Length ${Buffer.byteLength(stream, 'utf8')} >>\nstream\n${stream}\nendstream\nendobj\n`,
+  const baseObjects: Buffer[] = [
+    Buffer.from('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'utf8'),
+    Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'utf8'),
+    Buffer.from(
+      `3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> /XObject << /ApexLogo ${logoResult.formObjId} 0 R >> >> /Contents 6 0 R >>\nendobj\n`,
+      'utf8',
+    ),
+    Buffer.from('4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'utf8'),
+    Buffer.from('5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n', 'utf8'),
+    Buffer.from(
+      `6 0 obj\n<< /Length ${Buffer.byteLength(stream, 'utf8')} >>\nstream\n${stream}\nendstream\nendobj\n`,
+      'utf8',
+    ),
+    ...logoResult.objects,
   ];
 
-  let pdf = '%PDF-1.4\n';
+  const chunks: Buffer[] = [Buffer.from('%PDF-1.4\n', 'utf8')];
+  let byteLength = chunks[0].length;
   const offsets: number[] = [0];
-  for (const obj of objects) {
-    offsets.push(Buffer.byteLength(pdf, 'utf8'));
-    pdf += obj;
+  for (const objBuf of baseObjects) {
+    offsets.push(byteLength);
+    chunks.push(objBuf);
+    byteLength += objBuf.length;
   }
-  const xrefOffset = Buffer.byteLength(pdf, 'utf8');
-  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  for (let i = 1; i <= objects.length; i++) {
-    pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+  const xrefOffset = byteLength;
+  let xref = `xref\n0 ${baseObjects.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i <= baseObjects.length; i++) {
+    xref += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
   }
-  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
-  return Buffer.from(pdf, 'utf8');
+  xref += `trailer\n<< /Size ${baseObjects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  chunks.push(Buffer.from(xref, 'utf8'));
+  return Buffer.concat(chunks);
 }
