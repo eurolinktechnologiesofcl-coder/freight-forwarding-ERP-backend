@@ -1499,6 +1499,7 @@ model Quotation {
   approvedVersionId String?         @map("approved_version_id") @db.Uuid
   status            QuotationStatus @default(DRAFT)
   statusReason      String?         @map("status_reason") @db.Text
+  chargeableWeight  Decimal?        @map("chargeable_weight") @db.Decimal(18, 3)
   createdById       String?         @map("created_by_id") @db.Uuid
   createdAt         DateTime        @default(now()) @map("created_at")
   updatedAt         DateTime        @updatedAt @map("updated_at")

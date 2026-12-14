@@ -142,6 +142,7 @@ const QUOTATION_LIST_SELECT = {
   approvedVersionId: true,
   status: true,
   statusReason: true,
+  chargeableWeight: true,
   createdById: true,
   createdAt: true,
   updatedAt: true,
@@ -196,6 +197,7 @@ const QUOTATION_DETAIL_SELECT = {
   approvedVersionId: true,
   status: true,
   statusReason: true,
+  chargeableWeight: true,
   createdById: true,
   createdAt: true,
   updatedAt: true,
@@ -368,6 +370,10 @@ export class QuotationsService {
             quotationNo,
             enquiryId: dto.enquiryId,
             customerId: resolvedCustomerId,
+            chargeableWeight:
+              dto.chargeableWeight !== undefined && dto.chargeableWeight !== null
+                ? new Prisma.Decimal(dto.chargeableWeight)
+                : null,
             status: QuotationStatus.DRAFT,
             createdById: actorId,
           },
@@ -579,6 +585,18 @@ export class QuotationsService {
         taxTypeMap,
       );
       const totals = this.computeVersionTotals(resolvedLines, headerCurrency);
+
+      if (dto.chargeableWeight !== undefined) {
+        await tx.quotation.update({
+          where: { id: quotationId },
+          data: {
+            chargeableWeight:
+              dto.chargeableWeight === null
+                ? null
+                : new Prisma.Decimal(dto.chargeableWeight),
+          },
+        });
+      }
 
       const latest = await tx.quotationVersion.findFirst({
         where: { quotationId },
@@ -828,6 +846,18 @@ export class QuotationsService {
       }
 
       const totals = this.computeVersionTotals(resolvedLines, headerCurrency);
+
+      if (dto.chargeableWeight !== undefined) {
+        await tx.quotation.update({
+          where: { id: quotationId },
+          data: {
+            chargeableWeight:
+              dto.chargeableWeight === null
+                ? null
+                : new Prisma.Decimal(dto.chargeableWeight),
+          },
+        });
+      }
 
       await tx.quotationVersion.update({
         where: { id: versionId },

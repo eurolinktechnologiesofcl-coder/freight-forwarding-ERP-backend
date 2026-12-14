@@ -9,6 +9,7 @@ import {
   IsString,
   IsUUID,
   MaxLength,
+  Min,
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
@@ -52,6 +53,13 @@ export class CreateQuotationDto {
 
   @IsDateString()
   validUntil!: string;
+
+  @IsOptional()
+  @ValidateIf((_, value: unknown) => value !== null && value !== '')
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  chargeableWeight?: number | null;
 
   @IsOptional()
   @IsArray()

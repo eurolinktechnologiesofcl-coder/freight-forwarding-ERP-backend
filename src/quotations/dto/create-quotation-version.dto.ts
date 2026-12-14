@@ -6,6 +6,7 @@ import {
   IsOptional,
   IsPositive,
   IsUUID,
+  Min,
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
@@ -33,6 +34,13 @@ export class CreateQuotationVersionDto {
 
   @IsDateString()
   validUntil!: string;
+
+  @IsOptional()
+  @ValidateIf((_, value: unknown) => value !== null && value !== '')
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  chargeableWeight?: number | null;
 
   @IsOptional()
   @IsArray()
