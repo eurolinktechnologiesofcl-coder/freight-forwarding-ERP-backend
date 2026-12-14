@@ -70,6 +70,16 @@ export class UpdateLeadDto {
   destination?: string;
 
   @IsOptional()
+  @ValidateIf((_, value: unknown) => value !== null && value !== '')
+  @IsUUID()
+  originPortId?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_, value: unknown) => value !== null && value !== '')
+  @IsUUID()
+  destinationPortId?: string | null;
+
+  @IsOptional()
   @IsEnum(TransportMode)
   mode?: TransportMode;
 

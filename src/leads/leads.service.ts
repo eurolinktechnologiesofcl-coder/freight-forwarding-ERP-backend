@@ -69,6 +69,8 @@ interface LockedLeadRow {
   contact_phone: string | null;
   origin: string;
   destination: string;
+  origin_port_id: string | null;
+  destination_port_id: string | null;
   mode: TransportMode;
   incoterm_id: string | null;
   cargo_description: string | null;
@@ -117,6 +119,8 @@ const LEAD_SELECT = {
   contactPhone: true,
   origin: true,
   destination: true,
+  originPortId: true,
+  destinationPortId: true,
   mode: true,
   incotermId: true,
   cargoDescription: true,
@@ -142,6 +146,12 @@ const LEAD_SELECT = {
   city: {
     select: { id: true, stateId: true, name: true, isActive: true },
   },
+  originPort: {
+    select: { id: true, code: true, name: true },
+  },
+  destinationPort: {
+    select: { id: true, code: true, name: true },
+  },
   incoterm: {
     select: { id: true, code: true, name: true },
   },
@@ -166,10 +176,22 @@ export class LeadsService {
     const cityId = dto.cityId ?? null;
     const assignedToId = dto.assignedToId ?? null;
     const incotermId = dto.incotermId ?? null;
+    const originPortId = dto.originPortId ?? null;
+    const destinationPortId = dto.destinationPortId ?? null;
 
     // Stage 1: Lock geography & user FOR SHARE, create Lead, claim QUEUED LeadEmailLogs
     const stage1 = await this.prisma.$transaction(async (tx) => {
       await this.lockAndValidateGeography(tx, { countryId, stateId, cityId });
+      const originPort = originPortId
+        ? await this.lockAndValidateActivePort(tx, originPortId, 'Origin Port')
+        : null;
+      const destinationPort = destinationPortId
+        ? await this.lockAndValidateActivePort(
+            tx,
+            destinationPortId,
+            'Destination Port',
+          )
+        : null;
       if (incotermId) {
         await this.lockAndValidateActiveIncoterm(tx, incotermId);
       }
@@ -177,14 +199,25 @@ export class LeadsService {
         await this.lockAndValidateActiveUser(tx, assignedToId);
       }
 
+      const originText =
+        dto.origin?.trim() ||
+        (originPort ? `${originPort.code} - ${originPort.name}` : '');
+      const destinationText =
+        dto.destination?.trim() ||
+        (destinationPort
+          ? `${destinationPort.code} - ${destinationPort.name}`
+          : '');
+
       const created = await tx.lead.create({
         data: {
           customerName: dto.customerName.trim(),
           contactPerson: dto.contactPerson ?? null,
           contactEmail: dto.contactEmail ?? null,
           contactPhone: dto.contactPhone ?? null,
-          origin: dto.origin.trim(),
-          destination: dto.destination.trim(),
+          origin: originText,
+          destination: destinationText,
+          originPortId,
+          destinationPortId,
           mode: dto.mode,
           incotermId,
           cargoDescription: dto.cargoDescription ?? null,
@@ -447,6 +480,36 @@ export class LeadsService {
         );
       }
 
+      const nextOriginPortId =
+        dto.originPortId !== undefined
+          ? dto.originPortId
+          : locked.origin_port_id;
+      const nextDestinationPortId =
+        dto.destinationPortId !== undefined
+          ? dto.destinationPortId
+          : locked.destination_port_id;
+
+      const nextOriginPort =
+        dto.originPortId !== undefined &&
+        dto.originPortId !== null &&
+        dto.originPortId !== locked.origin_port_id
+          ? await this.lockAndValidateActivePort(
+              tx,
+              dto.originPortId,
+              'Origin Port',
+            )
+          : null;
+      const nextDestinationPort =
+        dto.destinationPortId !== undefined &&
+        dto.destinationPortId !== null &&
+        dto.destinationPortId !== locked.destination_port_id
+          ? await this.lockAndValidateActivePort(
+              tx,
+              dto.destinationPortId,
+              'Destination Port',
+            )
+          : null;
+
       const nextValues = {
         customerName:
           dto.customerName !== undefined
@@ -464,11 +527,20 @@ export class LeadsService {
           dto.contactPhone !== undefined
             ? dto.contactPhone
             : locked.contact_phone,
-        origin: dto.origin !== undefined ? dto.origin.trim() : locked.origin,
+        origin:
+          dto.origin !== undefined
+            ? dto.origin.trim()
+            : nextOriginPort
+              ? `${nextOriginPort.code} - ${nextOriginPort.name}`
+              : locked.origin,
         destination:
           dto.destination !== undefined
             ? dto.destination.trim()
-            : locked.destination,
+            : nextDestinationPort
+              ? `${nextDestinationPort.code} - ${nextDestinationPort.name}`
+              : locked.destination,
+        originPortId: nextOriginPortId,
+        destinationPortId: nextDestinationPortId,
         mode: dto.mode !== undefined ? dto.mode : locked.mode,
         incotermId:
           dto.incotermId !== undefined ? dto.incotermId : locked.incoterm_id,
@@ -520,6 +592,8 @@ export class LeadsService {
         contactPhone: locked.contact_phone,
         origin: locked.origin,
         destination: locked.destination,
+        originPortId: locked.origin_port_id,
+        destinationPortId: locked.destination_port_id,
         mode: locked.mode,
         incotermId: locked.incoterm_id,
         cargoDescription: locked.cargo_description,
@@ -983,8 +1057,9 @@ export class LeadsService {
             enquiryNo,
             leadId: id,
             customerId: dto.customerId ?? null,
-            originPortId: dto.originPortId ?? null,
-            destinationPortId: dto.destinationPortId ?? null,
+            originPortId: dto.originPortId ?? lead.origin_port_id ?? null,
+            destinationPortId:
+              dto.destinationPortId ?? lead.destination_port_id ?? null,
             mode: lead.mode,
             incotermId: dto.incotermId ?? lead.incoterm_id ?? null,
             cargoDescription: lead.cargo_description,
@@ -1439,6 +1514,8 @@ export class LeadsService {
         contact_phone,
         origin,
         destination,
+        origin_port_id,
+        destination_port_id,
         mode,
         incoterm_id,
         cargo_description,
@@ -1530,6 +1607,26 @@ export class LeadsService {
         );
       }
     }
+  }
+
+  private async lockAndValidateActivePort(
+    tx: Prisma.TransactionClient,
+    portId: string,
+    label: string,
+  ): Promise<{ id: string; code: string; name: string }> {
+    const rows = await tx.$queryRaw<
+      Array<{ id: string; code: string; name: string; is_active: boolean }>
+    >`
+      SELECT id, code, name, is_active FROM ports WHERE id = ${portId}::uuid FOR SHARE
+    `;
+    const row = rows[0];
+    if (!row) {
+      throw new NotFoundException(`${label} ${portId} not found`);
+    }
+    if (!row.is_active) {
+      throw new UnprocessableEntityException(`${label} ${portId} is inactive`);
+    }
+    return { id: row.id, code: row.code, name: row.name };
   }
 
   private async lockAndValidateActiveIncoterm(

@@ -50,21 +50,35 @@ export class CreateLeadDto {
   @MaxLength(50)
   contactPhone?: string | null;
 
+  @IsOptional()
+  @ValidateIf((o: CreateLeadDto) => !o.originPortId)
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() : value,
   )
   @IsString()
   @IsNotEmpty()
   @MaxLength(200)
-  origin!: string;
+  origin?: string;
 
+  @IsOptional()
+  @ValidateIf((o: CreateLeadDto) => !o.destinationPortId)
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() : value,
   )
   @IsString()
   @IsNotEmpty()
   @MaxLength(200)
-  destination!: string;
+  destination?: string;
+
+  @IsOptional()
+  @ValidateIf((_, value: unknown) => value !== null && value !== '')
+  @IsUUID()
+  originPortId?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_, value: unknown) => value !== null && value !== '')
+  @IsUUID()
+  destinationPortId?: string | null;
 
   @IsEnum(TransportMode)
   mode!: TransportMode;

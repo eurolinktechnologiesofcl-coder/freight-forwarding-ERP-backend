@@ -494,6 +494,8 @@ model Port {
   city                       City?                   @relation(fields: [cityId], references: [id], onDelete: Restrict)
   originVendorRateCards      VendorRateCard[]        @relation("VendorRateCardOriginPort")
   destinationVendorRateCards VendorRateCard[]        @relation("VendorRateCardDestinationPort")
+  originLeads                Lead[]                  @relation("LeadOriginPort")
+  destinationLeads           Lead[]                  @relation("LeadDestinationPort")
   originEnquiries            SalesEnquiry[]          @relation("EnquiryOriginPort")
   destinationEnquiries       SalesEnquiry[]          @relation("EnquiryDestinationPort")
   originRateRequests         VendorRateRequest[]     @relation("RateRequestOriginPort")
@@ -1196,8 +1198,10 @@ model Lead {
   contactPerson    String?       @map("contact_person") @db.VarChar(150)
   contactEmail     String?       @map("contact_email") @db.VarChar(255)
   contactPhone     String?       @map("contact_phone") @db.VarChar(50)
-  origin           String        @db.VarChar(200)
-  destination      String        @db.VarChar(200)
+  origin               String        @db.VarChar(200)
+  destination          String        @db.VarChar(200)
+  originPortId         String?       @map("origin_port_id") @db.Uuid
+  destinationPortId    String?       @map("destination_port_id") @db.Uuid
   mode                 TransportMode
   incotermId           String?       @map("incoterm_id") @db.Uuid
   cargoDescription     String?       @map("cargo_description") @db.Text
@@ -1215,10 +1219,12 @@ model Lead {
   createdAt            DateTime      @default(now()) @map("created_at")
   updatedAt            DateTime      @updatedAt @map("updated_at")
 
-  country    Country        @relation(fields: [countryId], references: [id], onDelete: Restrict)
-  state      State?         @relation(fields: [stateId], references: [id], onDelete: Restrict)
-  city       City?          @relation(fields: [cityId], references: [id], onDelete: Restrict)
-  incoterm   Incoterm?      @relation(fields: [incotermId], references: [id], onDelete: Restrict)
+  country         Country        @relation(fields: [countryId], references: [id], onDelete: Restrict)
+  state           State?         @relation(fields: [stateId], references: [id], onDelete: Restrict)
+  city            City?          @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  originPort      Port?          @relation("LeadOriginPort", fields: [originPortId], references: [id], onDelete: Restrict)
+  destinationPort Port?          @relation("LeadDestinationPort", fields: [destinationPortId], references: [id], onDelete: Restrict)
+  incoterm        Incoterm?      @relation(fields: [incotermId], references: [id], onDelete: Restrict)
   assignedTo User?          @relation("LeadAssignedTo", fields: [assignedToId], references: [id], onDelete: SetNull)
   createdBy  User?          @relation("LeadCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   emailLogs  LeadEmailLog[]
