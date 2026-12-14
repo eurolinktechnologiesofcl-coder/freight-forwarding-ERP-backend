@@ -38,6 +38,7 @@ interface LockedQuotationRow {
   customer_id: string | null;
   approved_version_id: string | null;
   status: QuotationStatus;
+  courier_charges?: Prisma.Decimal | string | null;
 }
 
 interface LockedQuotationVersionRow {
@@ -47,6 +48,7 @@ interface LockedQuotationVersionRow {
   costing_version_id: string | null;
   currency_id: string;
   exchange_rate_snapshot: Prisma.Decimal | string;
+  total_amount?: Prisma.Decimal | string | null;
   status: QuotationVersionStatus;
   is_locked: boolean;
 }
@@ -171,7 +173,7 @@ export class BookingsService {
     try {
       return await this.prisma.$transaction(async (tx) => {
         const quotationRows = await tx.$queryRaw<LockedQuotationRow[]>`
-          SELECT id, quotation_no, enquiry_id, customer_id, approved_version_id, status
+          SELECT id, quotation_no, enquiry_id, customer_id, approved_version_id, status, courier_charges
           FROM quotations
           WHERE id = ${quotationId}::uuid
           FOR UPDATE
@@ -462,7 +464,7 @@ export class BookingsService {
 
         // Canonical lock order: quotations -> quotation_versions -> bookings
         const quotationRows = await tx.$queryRaw<LockedQuotationRow[]>`
-          SELECT id, quotation_no, enquiry_id, customer_id, approved_version_id, status
+          SELECT id, quotation_no, enquiry_id, customer_id, approved_version_id, status, courier_charges
           FROM quotations
           WHERE id = ${ref.quotation_id}::uuid
           FOR UPDATE
@@ -485,7 +487,7 @@ export class BookingsService {
         }
 
         const versionRows = await tx.$queryRaw<LockedQuotationVersionRow[]>`
-          SELECT id, quotation_id, version_no, costing_version_id, currency_id, exchange_rate_snapshot, status, is_locked
+          SELECT id, quotation_id, version_no, costing_version_id, currency_id, exchange_rate_snapshot, total_amount, status, is_locked
           FROM quotation_versions
           WHERE id = ${targetVersionId}::uuid
             AND quotation_id = ${quotation.id}::uuid
@@ -589,16 +591,26 @@ export class BookingsService {
             : [];
 
         const hasBudgetLines = quotationLines.length > 0;
+        const fallbackRevenueRaw =
+          quotation.courier_charges ?? version.total_amount ?? null;
+        const hasFallbackRevenue =
+          fallbackRevenueRaw !== null &&
+          fallbackRevenueRaw !== undefined &&
+          new Prisma.Decimal(fallbackRevenueRaw).gt(0);
         const budgetRevenueTotal = hasBudgetLines
           ? quotationLines.reduce(
               (sum, line) => sum.add(new Prisma.Decimal(line.lineTotal)),
               new Prisma.Decimal(0),
             )
-          : null;
-        const budgetCostTotal = hasBudgetLines ? new Prisma.Decimal(0) : null;
-        const budgetStatus = hasBudgetLines
-          ? JobBudgetStatus.FINALIZED
-          : JobBudgetStatus.PENDING;
+          : hasFallbackRevenue
+            ? new Prisma.Decimal(fallbackRevenueRaw)
+            : null;
+        const budgetCostTotal =
+          hasBudgetLines || hasFallbackRevenue ? new Prisma.Decimal(0) : null;
+        const budgetStatus =
+          hasBudgetLines || hasFallbackRevenue
+            ? JobBudgetStatus.FINALIZED
+            : JobBudgetStatus.PENDING;
 
         await tx.booking.update({
           where: { id: booking.id },
