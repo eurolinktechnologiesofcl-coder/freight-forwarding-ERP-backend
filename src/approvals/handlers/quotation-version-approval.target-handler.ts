@@ -387,11 +387,6 @@ export class QuotationVersionApprovalTargetHandler
         where: { quotationVersionId: version.id },
         orderBy: { lineNo: 'asc' },
       });
-      if (lines.length === 0) {
-        throw new UnprocessableEntityException(
-          `QuotationVersion ${version.id} must contain at least one quotation line before submission`,
-        );
-      }
 
       const scale = currencyScale.get(version.currency_id) ?? 4;
       for (const l of lines) {
