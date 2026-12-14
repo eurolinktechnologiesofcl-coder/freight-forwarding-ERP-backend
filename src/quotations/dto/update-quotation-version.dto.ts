@@ -45,6 +45,13 @@ export class UpdateQuotationVersionDto {
   chargeableWeight?: number | null;
 
   @IsOptional()
+  @ValidateIf((_, value: unknown) => value !== null && value !== '')
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  courierCharges?: number | null;
+
+  @IsOptional()
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => QuotationLineInputDto)

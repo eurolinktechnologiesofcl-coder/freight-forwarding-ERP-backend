@@ -143,6 +143,7 @@ const QUOTATION_LIST_SELECT = {
   status: true,
   statusReason: true,
   chargeableWeight: true,
+  courierCharges: true,
   createdById: true,
   createdAt: true,
   updatedAt: true,
@@ -198,6 +199,7 @@ const QUOTATION_DETAIL_SELECT = {
   status: true,
   statusReason: true,
   chargeableWeight: true,
+  courierCharges: true,
   createdById: true,
   createdAt: true,
   updatedAt: true,
@@ -364,6 +366,18 @@ export class QuotationsService {
           taxTypeMap,
         );
         const totals = this.computeVersionTotals(resolvedLines, headerCurrency);
+        const courierChargesDecimal =
+          dto.courierCharges !== undefined && dto.courierCharges !== null
+            ? new Prisma.Decimal(dto.courierCharges)
+            : null;
+        const versionSubtotal =
+          resolvedLines.length > 0
+            ? totals.subtotal
+            : (courierChargesDecimal ?? totals.subtotal);
+        const versionTotalAmount =
+          resolvedLines.length > 0
+            ? totals.totalAmount
+            : (courierChargesDecimal ?? totals.totalAmount);
 
         const quotation = await tx.quotation.create({
           data: {
@@ -374,6 +388,7 @@ export class QuotationsService {
               dto.chargeableWeight !== undefined && dto.chargeableWeight !== null
                 ? new Prisma.Decimal(dto.chargeableWeight)
                 : null,
+            courierCharges: courierChargesDecimal,
             status: QuotationStatus.DRAFT,
             createdById: actorId,
           },
@@ -387,9 +402,9 @@ export class QuotationsService {
             documentTemplateId: dto.documentTemplateId ?? null,
             currencyId: dto.currencyId,
             exchangeRateSnapshot: headerFx,
-            subtotal: totals.subtotal,
+            subtotal: versionSubtotal,
             taxTotal: totals.taxTotal,
-            totalAmount: totals.totalAmount,
+            totalAmount: versionTotalAmount,
             validUntil,
             status: QuotationVersionStatus.DRAFT,
             isLocked: false,
@@ -586,17 +601,51 @@ export class QuotationsService {
       );
       const totals = this.computeVersionTotals(resolvedLines, headerCurrency);
 
-      if (dto.chargeableWeight !== undefined) {
+      if (
+        dto.chargeableWeight !== undefined ||
+        dto.courierCharges !== undefined
+      ) {
         await tx.quotation.update({
           where: { id: quotationId },
           data: {
-            chargeableWeight:
-              dto.chargeableWeight === null
-                ? null
-                : new Prisma.Decimal(dto.chargeableWeight),
+            ...(dto.chargeableWeight !== undefined
+              ? {
+                  chargeableWeight:
+                    dto.chargeableWeight === null
+                      ? null
+                      : new Prisma.Decimal(dto.chargeableWeight),
+                }
+              : {}),
+            ...(dto.courierCharges !== undefined
+              ? {
+                  courierCharges:
+                    dto.courierCharges === null
+                      ? null
+                      : new Prisma.Decimal(dto.courierCharges),
+                }
+              : {}),
           },
         });
       }
+
+      const currentQuotation = await tx.quotation.findUnique({
+        where: { id: quotationId },
+        select: { courierCharges: true },
+      });
+      const effectiveCourierCharges =
+        dto.courierCharges !== undefined
+          ? dto.courierCharges === null
+            ? null
+            : new Prisma.Decimal(dto.courierCharges)
+          : (currentQuotation?.courierCharges ?? null);
+      const versionSubtotal =
+        resolvedLines.length > 0
+          ? totals.subtotal
+          : (effectiveCourierCharges ?? totals.subtotal);
+      const versionTotalAmount =
+        resolvedLines.length > 0
+          ? totals.totalAmount
+          : (effectiveCourierCharges ?? totals.totalAmount);
 
       const latest = await tx.quotationVersion.findFirst({
         where: { quotationId },
@@ -613,9 +662,9 @@ export class QuotationsService {
           documentTemplateId: dto.documentTemplateId ?? null,
           currencyId: dto.currencyId,
           exchangeRateSnapshot: headerFx,
-          subtotal: totals.subtotal,
+          subtotal: versionSubtotal,
           taxTotal: totals.taxTotal,
-          totalAmount: totals.totalAmount,
+          totalAmount: versionTotalAmount,
           validUntil,
           status: QuotationVersionStatus.DRAFT,
           isLocked: false,
@@ -847,17 +896,51 @@ export class QuotationsService {
 
       const totals = this.computeVersionTotals(resolvedLines, headerCurrency);
 
-      if (dto.chargeableWeight !== undefined) {
+      if (
+        dto.chargeableWeight !== undefined ||
+        dto.courierCharges !== undefined
+      ) {
         await tx.quotation.update({
           where: { id: quotationId },
           data: {
-            chargeableWeight:
-              dto.chargeableWeight === null
-                ? null
-                : new Prisma.Decimal(dto.chargeableWeight),
+            ...(dto.chargeableWeight !== undefined
+              ? {
+                  chargeableWeight:
+                    dto.chargeableWeight === null
+                      ? null
+                      : new Prisma.Decimal(dto.chargeableWeight),
+                }
+              : {}),
+            ...(dto.courierCharges !== undefined
+              ? {
+                  courierCharges:
+                    dto.courierCharges === null
+                      ? null
+                      : new Prisma.Decimal(dto.courierCharges),
+                }
+              : {}),
           },
         });
       }
+
+      const currentQuotation = await tx.quotation.findUnique({
+        where: { id: quotationId },
+        select: { courierCharges: true },
+      });
+      const effectiveCourierCharges =
+        dto.courierCharges !== undefined
+          ? dto.courierCharges === null
+            ? null
+            : new Prisma.Decimal(dto.courierCharges)
+          : (currentQuotation?.courierCharges ?? null);
+      const versionSubtotal =
+        resolvedLines.length > 0
+          ? totals.subtotal
+          : (effectiveCourierCharges ?? totals.subtotal);
+      const versionTotalAmount =
+        resolvedLines.length > 0
+          ? totals.totalAmount
+          : (effectiveCourierCharges ?? totals.totalAmount);
 
       await tx.quotationVersion.update({
         where: { id: versionId },
@@ -866,9 +949,9 @@ export class QuotationsService {
           documentTemplateId: nextDocumentTemplateId,
           currencyId: nextCurrencyId,
           exchangeRateSnapshot: headerFx,
-          subtotal: totals.subtotal,
+          subtotal: versionSubtotal,
           taxTotal: totals.taxTotal,
-          totalAmount: totals.totalAmount,
+          totalAmount: versionTotalAmount,
           validUntil: nextValidUntil,
         },
       });
@@ -1139,13 +1222,18 @@ export class QuotationsService {
         status: true,
         approvedVersionId: true,
         currentVersionId: true,
+        chargeableWeight: true,
+        courierCharges: true,
         createdAt: true,
+        createdBy: { select: { name: true } },
         customer: {
           select: {
+            code: true,
             name: true,
             contactPerson: true,
             email: true,
             phone: true,
+            address: true,
           },
         },
         enquiry: {
@@ -1153,6 +1241,10 @@ export class QuotationsService {
             enquiryNo: true,
             mode: true,
             cargoDescription: true,
+            commodityDescription: true,
+            weight: true,
+            packageCount: true,
+            assignedTo: { select: { name: true } },
             originPort: { select: { code: true, name: true } },
             destinationPort: { select: { code: true, name: true } },
             incoterm: { select: { code: true, name: true } },
@@ -1165,6 +1257,9 @@ export class QuotationsService {
                 origin: true,
                 destination: true,
                 cargoDescription: true,
+                commodityDescription: true,
+                weight: true,
+                packageCount: true,
               },
             },
           },
@@ -1229,10 +1324,14 @@ export class QuotationsService {
       validUntil: ver.validUntil.toISOString().slice(0, 10),
       currencyCode: ver.currency?.code ?? 'USD',
       customerName,
+      customerAccountNo: q.customer?.code ?? '-',
+      customerAddress: q.customer?.address ?? '',
       contactPerson,
       customerEmail: recipientEmail ?? '',
       customerPhone,
       enquiryNo: q.enquiry.enquiryNo,
+      executive: q.enquiry.assignedTo?.name ?? q.createdBy?.name ?? '-',
+      preparedBy: q.createdBy?.name ?? '-',
       mode: q.enquiry.mode,
       originPort: q.enquiry.originPort
         ? `${q.enquiry.originPort.code} - ${q.enquiry.originPort.name}`
@@ -1245,6 +1344,28 @@ export class QuotationsService {
         : '-',
       cargoDescription:
         q.enquiry.cargoDescription ?? q.enquiry.lead?.cargoDescription ?? '',
+      commodityDescription:
+        q.enquiry.commodityDescription ??
+        q.enquiry.lead?.commodityDescription ??
+        '',
+      chargeableWeight:
+        q.chargeableWeight !== null && q.chargeableWeight !== undefined
+          ? `${String(q.chargeableWeight)} KG`
+          : '-',
+      weight:
+        (q.enquiry.weight ?? q.enquiry.lead?.weight) !== null &&
+        (q.enquiry.weight ?? q.enquiry.lead?.weight) !== undefined
+          ? `${String(q.enquiry.weight ?? q.enquiry.lead?.weight)} KG`
+          : '-',
+      packageCount:
+        (q.enquiry.packageCount ?? q.enquiry.lead?.packageCount) !== null &&
+        (q.enquiry.packageCount ?? q.enquiry.lead?.packageCount) !== undefined
+          ? String(q.enquiry.packageCount ?? q.enquiry.lead?.packageCount)
+          : '-',
+      courierCharges:
+        q.courierCharges !== null && q.courierCharges !== undefined
+          ? Number(q.courierCharges).toFixed(dp)
+          : null,
       subtotal: Number(ver.subtotal).toFixed(dp),
       taxTotal: Number(ver.taxTotal).toFixed(dp),
       grandTotal: Number(ver.totalAmount).toFixed(dp),
