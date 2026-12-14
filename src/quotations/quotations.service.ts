@@ -1233,7 +1233,7 @@ export class QuotationsService {
             contactPerson: true,
             email: true,
             phone: true,
-            address: true,
+            billingAddress: true,
           },
         },
         enquiry: {
@@ -1325,7 +1325,7 @@ export class QuotationsService {
       currencyCode: ver.currency?.code ?? 'USD',
       customerName,
       customerAccountNo: q.customer?.code ?? '-',
-      customerAddress: q.customer?.address ?? '',
+      customerAddress: q.customer?.billingAddress ?? '',
       contactPerson,
       customerEmail: recipientEmail ?? '',
       customerPhone,
