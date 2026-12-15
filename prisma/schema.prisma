@@ -1851,6 +1851,7 @@ model CarrierBooking {
   currencyId           String               @map("currency_id") @db.Uuid
   exchangeRateSnapshot Decimal              @map("exchange_rate_snapshot") @db.Decimal(18, 6)
   vesselFlightNo       String?              @map("vessel_flight_no") @db.VarChar(100)
+  voyage               String?              @db.VarChar(100)
   etd                  DateTime?
   eta                  DateTime?
   status               CarrierBookingStatus @default(BOOKED)

@@ -79,6 +79,7 @@ export class JobOperationsService {
                 OR: [
                   { carrierBookingRef: { contains: search, mode: 'insensitive' } },
                   { vesselFlightNo: { contains: search, mode: 'insensitive' } },
+                  { voyage: { contains: search, mode: 'insensitive' } },
                   { job: { jobNo: { contains: search, mode: 'insensitive' } } },
                   { carrier: { name: { contains: search, mode: 'insensitive' } } },
                 ],
@@ -207,6 +208,7 @@ export class JobOperationsService {
             dto.exchangeRateSnapshot ?? 1,
           ),
           vesselFlightNo: dto.vesselFlightNo?.trim() || null,
+          voyage: dto.voyage?.trim() || null,
           etd: dto.etd ? new Date(dto.etd) : null,
           eta: dto.eta ? new Date(dto.eta) : null,
           status: dto.status ?? CarrierBookingStatus.BOOKED,
@@ -267,6 +269,7 @@ export class JobOperationsService {
           ...(dto.vesselFlightNo !== undefined
             ? { vesselFlightNo: dto.vesselFlightNo }
             : {}),
+          ...(dto.voyage !== undefined ? { voyage: dto.voyage } : {}),
           ...(dto.etd !== undefined
             ? { etd: dto.etd ? new Date(dto.etd) : null }
             : {}),

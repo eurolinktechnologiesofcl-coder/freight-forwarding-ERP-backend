@@ -47,6 +47,14 @@ export class CreateCarrierBookingDto {
   vesselFlightNo?: string;
 
   @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
+  @MaxLength(100)
+  voyage?: string;
+
+  @IsOptional()
   @IsDateString()
   etd?: string;
 
