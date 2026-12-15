@@ -545,6 +545,18 @@ model ContainerType {
   @@map("container_types")
 }
 
+model DocumentType {
+  id        String   @id @default(uuid()) @db.Uuid
+  code      String   @unique @db.VarChar(80)
+  name      String   @db.VarChar(150)
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([isActive])
+  @@map("document_types")
+}
+
 model Carrier {
   id             String      @id @default(uuid()) @db.Uuid
   code           String      @unique @db.VarChar(30)

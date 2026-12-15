@@ -31,6 +31,7 @@ import { PayrollModule } from './payroll/payroll.module.js';
 import { DatabaseModule } from './database/database.module.js';
 import { DocumentChecklistsModule } from './document-checklists/document-checklists.module.js';
 import { DocumentTemplatesModule } from './document-templates/document-templates.module.js';
+import { DocumentTypesModule } from './document-types/document-types.module.js';
 import { DocumentsModule } from './documents/documents.module.js';
 import { EnquiriesModule } from './enquiries/enquiries.module.js';
 import { ExchangeRatesModule } from './exchange-rates/exchange-rates.module.js';
@@ -96,6 +97,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     DocumentsModule,
     DocumentChecklistsModule,
     DocumentTemplatesModule,
+    DocumentTypesModule,
     EnquiriesModule,
     MilestonesModule,
     NotificationsModule,
