@@ -282,7 +282,8 @@ describe('DocumentsService', () => {
     );
   });
 
-  it('prevents self-verification and self-rejection, and enforces non-empty rejection reason', async () => {
+  it('allows self-verification and self-rejection, and enforces non-empty rejection reason', async () => {
+    const now = new Date();
     txMock.$queryRaw
       .mockResolvedValueOnce([{ id: jobId, closure_status: 'OPEN', is_read_only: false }])
       .mockResolvedValueOnce([{ id: docId, job_id: jobId, is_archived: false, current_version_id: ver1Id }]);
@@ -293,25 +294,45 @@ describe('DocumentsService', () => {
       status: 'PENDING_VERIFICATION',
       uploadedById: uploaderId,
     });
+    txMock.documentVersion.update.mockResolvedValueOnce({
+      id: ver1Id,
+      documentId: docId,
+      versionNo: 1,
+      status: 'VERIFIED',
+      verifiedById: uploaderId,
+      verifiedAt: now,
+    });
 
-    await expect(service.verifyVersion(jobId, docId, ver1Id, uploaderId)).rejects.toThrow(
-      ForbiddenException,
+    const verified = await service.verifyVersion(jobId, docId, ver1Id, uploaderId);
+    expect(verified.status).toBe('VERIFIED');
+    expect(verified.verifiedById).toBe(uploaderId);
+
+    txMock.$queryRaw
+      .mockResolvedValueOnce([{ id: jobId, closure_status: 'OPEN', is_read_only: false }])
+      .mockResolvedValueOnce([{ id: docId, job_id: jobId, is_archived: false, current_version_id: ver1Id }]);
+    txMock.documentVersion.findFirst.mockResolvedValueOnce({
+      id: ver1Id,
+      documentId: docId,
+      versionNo: 1,
+      status: 'PENDING_VERIFICATION',
+      uploadedById: uploaderId,
+    });
+    txMock.documentVersion.update.mockResolvedValueOnce({
+      id: ver1Id,
+      documentId: docId,
+      versionNo: 1,
+      status: 'REJECTED',
+      rejectionReason: 'Blurry scan',
+    });
+
+    const rejected = await service.rejectVersion(
+      jobId,
+      docId,
+      ver1Id,
+      { rejectionReason: 'Blurry scan' },
+      uploaderId,
     );
-
-    txMock.$queryRaw
-      .mockResolvedValueOnce([{ id: jobId, closure_status: 'OPEN', is_read_only: false }])
-      .mockResolvedValueOnce([{ id: docId, job_id: jobId, is_archived: false, current_version_id: ver1Id }]);
-    txMock.documentVersion.findFirst.mockResolvedValueOnce({
-      id: ver1Id,
-      documentId: docId,
-      versionNo: 1,
-      status: 'PENDING_VERIFICATION',
-      uploadedById: uploaderId,
-    });
-
-    await expect(
-      service.rejectVersion(jobId, docId, ver1Id, { rejectionReason: 'Blurry scan' }, uploaderId),
-    ).rejects.toThrow(ForbiddenException);
+    expect(rejected.status).toBe('REJECTED');
 
     await expect(
       service.rejectVersion(jobId, docId, ver1Id, { rejectionReason: '   ' }, verifierId),

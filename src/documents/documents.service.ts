@@ -347,9 +347,6 @@ export class DocumentsService {
           `Only PENDING_VERIFICATION versions can be verified (current: ${version.status})`,
         );
       }
-      if (version.uploadedById === actorId) {
-        throw new ForbiddenException('Uploader cannot verify their own document version');
-      }
 
       const verifiedVersion = await tx.documentVersion.update({
         where: { id: versionId },
@@ -413,9 +410,6 @@ export class DocumentsService {
         throw new ConflictException(
           `Only PENDING_VERIFICATION versions can be rejected (current: ${version.status})`,
         );
-      }
-      if (version.uploadedById === actorId) {
-        throw new ForbiddenException('Uploader cannot reject their own document version');
       }
 
       const rejectedVersion = await tx.documentVersion.update({
