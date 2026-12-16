@@ -1917,6 +1917,15 @@ model CarrierBooking {
   exchangeRateSnapshot Decimal              @map("exchange_rate_snapshot") @db.Decimal(18, 6)
   vesselFlightNo       String?              @map("vessel_flight_no") @db.VarChar(100)
   voyage               String?              @db.VarChar(100)
+  tradeDirection       String?              @map("trade_direction") @db.VarChar(20)
+  loadType             String?              @map("load_type") @db.VarChar(20)
+  fileNumber           String?              @map("file_number") @db.VarChar(80)
+  mrnNo                String?              @map("mrn_no") @db.VarChar(80)
+  vesselOperator       String?              @map("vessel_operator") @db.VarChar(150)
+  freightTerm          String?              @map("freight_term") @db.VarChar(20)
+  notifyParty          String?              @map("notify_party") @db.VarChar(250)
+  billOfEntryNo        String?              @map("bill_of_entry_no") @db.VarChar(80)
+  blAwbDetails         Json?                @map("bl_awb_details")
   etd                  DateTime?
   eta                  DateTime?
   status               CarrierBookingStatus @default(BOOKED)

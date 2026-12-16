@@ -209,6 +209,18 @@ export class JobOperationsService {
           ),
           vesselFlightNo: dto.vesselFlightNo?.trim() || null,
           voyage: dto.voyage?.trim() || null,
+          tradeDirection: dto.tradeDirection?.trim().toUpperCase() || null,
+          loadType: dto.loadType?.trim().toUpperCase() || null,
+          fileNumber: dto.fileNumber?.trim() || null,
+          mrnNo: dto.mrnNo?.trim() || null,
+          vesselOperator: dto.vesselOperator?.trim() || null,
+          freightTerm: dto.freightTerm?.trim().toUpperCase() || null,
+          notifyParty: dto.notifyParty?.trim() || null,
+          billOfEntryNo: dto.billOfEntryNo?.trim() || null,
+          blAwbDetails:
+            dto.blAwbDetails !== undefined
+              ? (dto.blAwbDetails as Prisma.InputJsonValue)
+              : Prisma.JsonNull,
           etd: dto.etd ? new Date(dto.etd) : null,
           eta: dto.eta ? new Date(dto.eta) : null,
           status: dto.status ?? CarrierBookingStatus.BOOKED,
@@ -270,6 +282,34 @@ export class JobOperationsService {
             ? { vesselFlightNo: dto.vesselFlightNo }
             : {}),
           ...(dto.voyage !== undefined ? { voyage: dto.voyage } : {}),
+          ...(dto.tradeDirection !== undefined
+            ? { tradeDirection: dto.tradeDirection }
+            : {}),
+          ...(dto.loadType !== undefined ? { loadType: dto.loadType } : {}),
+          ...(dto.fileNumber !== undefined
+            ? { fileNumber: dto.fileNumber }
+            : {}),
+          ...(dto.mrnNo !== undefined ? { mrnNo: dto.mrnNo } : {}),
+          ...(dto.vesselOperator !== undefined
+            ? { vesselOperator: dto.vesselOperator }
+            : {}),
+          ...(dto.freightTerm !== undefined
+            ? { freightTerm: dto.freightTerm }
+            : {}),
+          ...(dto.notifyParty !== undefined
+            ? { notifyParty: dto.notifyParty }
+            : {}),
+          ...(dto.billOfEntryNo !== undefined
+            ? { billOfEntryNo: dto.billOfEntryNo }
+            : {}),
+          ...(dto.blAwbDetails !== undefined
+            ? {
+                blAwbDetails:
+                  dto.blAwbDetails === null
+                    ? Prisma.JsonNull
+                    : (dto.blAwbDetails as Prisma.InputJsonValue),
+              }
+            : {}),
           ...(dto.etd !== undefined
             ? { etd: dto.etd ? new Date(dto.etd) : null }
             : {}),
