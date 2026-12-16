@@ -46,6 +46,7 @@ import { LeadsModule } from './leads/leads.module.js';
 import { LedgerModule } from './ledger/ledger.module.js';
 import { MilestonesModule } from './milestones/milestones.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
+import { OpeningBalancesModule } from './opening-balances/opening-balances.module.js';
 import { OrgStructureModule } from './org-structure/org-structure.module.js';
 import { PodModule } from './pod/pod.module.js';
 import { PortsModule } from './ports/ports.module.js';
@@ -103,6 +104,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     EnquiriesModule,
     MilestonesModule,
     NotificationsModule,
+    OpeningBalancesModule,
     OrgStructureModule,
     PodModule,
     PortsModule,
