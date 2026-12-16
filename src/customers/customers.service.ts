@@ -63,6 +63,19 @@ interface LockedCustomerRow {
   tax_registration_no: string | null;
   default_currency_id: string | null;
   payment_terms_days: number | null;
+  contact_group: string | null;
+  classification: string | null;
+  company_type: string | null;
+  business_type: string | null;
+  area: string | null;
+  potential: string | null;
+  handled_by: string | null;
+  sales_coordinator: string | null;
+  import_help_desk: string | null;
+  export_help_desk: string | null;
+  po_box: string | null;
+  zip_code: string | null;
+  notes: string | null;
   is_active: boolean;
   updated_at: Date;
 }
@@ -96,10 +109,49 @@ const CUSTOMER_SELECT = {
   taxRegistrationNo: true,
   defaultCurrencyId: true,
   paymentTermsDays: true,
+  contactGroup: true,
+  classification: true,
+  companyType: true,
+  businessType: true,
+  area: true,
+  potential: true,
+  handledBy: true,
+  salesCoordinator: true,
+  importHelpDesk: true,
+  exportHelpDesk: true,
+  poBox: true,
+  zipCode: true,
+  notes: true,
   isActive: true,
   createdById: true,
   createdAt: true,
   updatedAt: true,
+  contacts: {
+    select: {
+      id: true,
+      contactName: true,
+      designation: true,
+      email: true,
+      phone: true,
+      status: true,
+      sex: true,
+      marriageStatus: true,
+      nationality: true,
+      isPrimary: true,
+    },
+    orderBy: { createdAt: 'asc' },
+  },
+  activities: {
+    select: {
+      id: true,
+      activityCode: true,
+      executive: true,
+      status: true,
+      notes: true,
+      activityDate: true,
+    },
+    orderBy: { createdAt: 'asc' },
+  },
   country: {
     select: {
       id: true,
@@ -171,7 +223,10 @@ export class CustomersService {
   async createCustomer(dto: CreateCustomerDto, actorId: string) {
     const code = dto.code.trim().toUpperCase();
     const name = dto.name.trim();
-    const contactPerson = dto.contactPerson ?? null;
+    const contacts = dto.contacts ?? [];
+    const activities = dto.activities ?? [];
+    const contactPerson =
+      dto.contactPerson ?? (contacts[0]?.contactName?.trim() || null);
     const email = dto.email ?? null;
     const phone = dto.phone ?? null;
     const billingAddress = dto.billingAddress ?? null;
@@ -181,6 +236,19 @@ export class CustomersService {
     const taxRegistrationNo = dto.taxRegistrationNo ?? null;
     const defaultCurrencyId = dto.defaultCurrencyId ?? null;
     const paymentTermsDays = dto.paymentTermsDays ?? null;
+    const contactGroup = dto.contactGroup ?? null;
+    const classification = dto.classification ?? null;
+    const companyType = dto.companyType ?? null;
+    const businessType = dto.businessType ?? null;
+    const area = dto.area ?? null;
+    const potential = dto.potential ?? null;
+    const handledBy = dto.handledBy ?? null;
+    const salesCoordinator = dto.salesCoordinator ?? null;
+    const importHelpDesk = dto.importHelpDesk ?? null;
+    const exportHelpDesk = dto.exportHelpDesk ?? null;
+    const poBox = dto.poBox ?? null;
+    const zipCode = dto.zipCode ?? null;
+    const notes = dto.notes ?? null;
 
     try {
       return await this.prisma.$transaction(async (tx) => {
@@ -216,8 +284,53 @@ export class CustomersService {
             taxRegistrationNo,
             defaultCurrencyId,
             paymentTermsDays,
+            contactGroup,
+            classification,
+            companyType,
+            businessType,
+            area,
+            potential,
+            handledBy,
+            salesCoordinator,
+            importHelpDesk,
+            exportHelpDesk,
+            poBox,
+            zipCode,
+            notes,
             isActive: true,
             createdById: actorId,
+            ...(contacts.length > 0
+              ? {
+                  contacts: {
+                    create: contacts.map((c, idx) => ({
+                      contactName: c.contactName.trim(),
+                      designation: c.designation ?? null,
+                      email: c.email ?? null,
+                      phone: c.phone ?? null,
+                      status: c.status || 'Active',
+                      sex: c.sex ?? null,
+                      marriageStatus: c.marriageStatus ?? null,
+                      nationality: c.nationality ?? null,
+                      isPrimary: c.isPrimary ?? idx === 0,
+                    })),
+                  },
+                }
+              : {}),
+            ...(activities.length > 0
+              ? {
+                  activities: {
+                    create: activities.map((a) => ({
+                      activityCode: a.activityCode.trim().toUpperCase(),
+                      executive: a.executive ?? null,
+                      status: a.status || 'Open',
+                      notes: a.notes ?? null,
+                      activityDate: a.activityDate
+                        ? new Date(a.activityDate)
+                        : null,
+                    })),
+                  },
+                }
+              : {}),
           },
           select: CUSTOMER_SELECT,
         });
@@ -361,6 +474,19 @@ export class CustomersService {
             tax_registration_no,
             default_currency_id,
             payment_terms_days,
+            contact_group,
+            classification,
+            company_type,
+            business_type,
+            area,
+            potential,
+            handled_by,
+            sales_coordinator,
+            import_help_desk,
+            export_help_desk,
+            po_box,
+            zip_code,
+            notes,
             is_active,
             updated_at
           FROM customers
@@ -429,6 +555,42 @@ export class CustomersService {
             dto.paymentTermsDays !== undefined
               ? dto.paymentTermsDays
               : locked.payment_terms_days,
+          contactGroup:
+            dto.contactGroup !== undefined
+              ? dto.contactGroup
+              : locked.contact_group,
+          classification:
+            dto.classification !== undefined
+              ? dto.classification
+              : locked.classification,
+          companyType:
+            dto.companyType !== undefined
+              ? dto.companyType
+              : locked.company_type,
+          businessType:
+            dto.businessType !== undefined
+              ? dto.businessType
+              : locked.business_type,
+          area: dto.area !== undefined ? dto.area : locked.area,
+          potential:
+            dto.potential !== undefined ? dto.potential : locked.potential,
+          handledBy:
+            dto.handledBy !== undefined ? dto.handledBy : locked.handled_by,
+          salesCoordinator:
+            dto.salesCoordinator !== undefined
+              ? dto.salesCoordinator
+              : locked.sales_coordinator,
+          importHelpDesk:
+            dto.importHelpDesk !== undefined
+              ? dto.importHelpDesk
+              : locked.import_help_desk,
+          exportHelpDesk:
+            dto.exportHelpDesk !== undefined
+              ? dto.exportHelpDesk
+              : locked.export_help_desk,
+          poBox: dto.poBox !== undefined ? dto.poBox : locked.po_box,
+          zipCode: dto.zipCode !== undefined ? dto.zipCode : locked.zip_code,
+          notes: dto.notes !== undefined ? dto.notes : locked.notes,
         };
 
         const currentValues = {
@@ -444,6 +606,19 @@ export class CustomersService {
           taxRegistrationNo: locked.tax_registration_no,
           defaultCurrencyId: locked.default_currency_id,
           paymentTermsDays: locked.payment_terms_days,
+          contactGroup: locked.contact_group,
+          classification: locked.classification,
+          companyType: locked.company_type,
+          businessType: locked.business_type,
+          area: locked.area,
+          potential: locked.potential,
+          handledBy: locked.handled_by,
+          salesCoordinator: locked.sales_coordinator,
+          importHelpDesk: locked.import_help_desk,
+          exportHelpDesk: locked.export_help_desk,
+          poBox: locked.po_box,
+          zipCode: locked.zip_code,
+          notes: locked.notes,
         };
 
         const beforeDiff: Record<string, unknown> = {};
@@ -457,18 +632,70 @@ export class CustomersService {
           }
         }
 
-        if (Object.keys(afterDiff).length === 0) {
+        const hasSubtableChanges =
+          dto.contacts !== undefined || dto.activities !== undefined;
+
+        if (Object.keys(afterDiff).length === 0 && !hasSubtableChanges) {
           return tx.customer.findUniqueOrThrow({
             where: { id },
             select: CUSTOMER_SELECT,
           });
         }
 
-        const updated = await tx.customer.update({
-          where: { id },
-          data: nextValues,
-          select: CUSTOMER_SELECT,
-        });
+        if (dto.contacts !== undefined) {
+          await tx.customerContact.deleteMany({ where: { customerId: id } });
+          if (dto.contacts.length > 0) {
+            await tx.customerContact.createMany({
+              data: dto.contacts.map((c, idx) => ({
+                customerId: id,
+                contactName: c.contactName.trim(),
+                designation: c.designation ?? null,
+                email: c.email ?? null,
+                phone: c.phone ?? null,
+                status: c.status || 'Active',
+                sex: c.sex ?? null,
+                marriageStatus: c.marriageStatus ?? null,
+                nationality: c.nationality ?? null,
+                isPrimary: c.isPrimary ?? idx === 0,
+              })),
+            });
+          }
+          afterDiff.contactsCount = dto.contacts.length;
+        }
+
+        if (dto.activities !== undefined) {
+          await tx.customerActivity.deleteMany({ where: { customerId: id } });
+          if (dto.activities.length > 0) {
+            await tx.customerActivity.createMany({
+              data: dto.activities.map((a) => ({
+                customerId: id,
+                activityCode: a.activityCode.trim().toUpperCase(),
+                executive: a.executive ?? null,
+                status: a.status || 'Open',
+                notes: a.notes ?? null,
+                activityDate: a.activityDate ? new Date(a.activityDate) : null,
+              })),
+            });
+          }
+          afterDiff.activitiesCount = dto.activities.length;
+        }
+
+        const scalarKeysChanged = Object.keys(nextValues).some(
+          (key) =>
+            nextValues[key as keyof typeof nextValues] !==
+            currentValues[key as keyof typeof currentValues],
+        );
+
+        const updated = scalarKeysChanged
+          ? await tx.customer.update({
+              where: { id },
+              data: nextValues,
+              select: CUSTOMER_SELECT,
+            })
+          : await tx.customer.findUniqueOrThrow({
+              where: { id },
+              select: CUSTOMER_SELECT,
+            });
 
         await this.writeAuditLog(tx, actorId, 'CUSTOMERS', 'CUSTOMER_UPDATED', {
           entityType: 'Customer',
