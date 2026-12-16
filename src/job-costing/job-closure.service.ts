@@ -120,13 +120,13 @@ export class JobClosureService {
     const checks: ClosureCheckItem[] = [
       {
         key: 'podVerified',
-        label: 'Proof of Delivery verified',
-        passed: verifiedPodCount > 0,
-        blockingCount: verifiedPodCount > 0 ? 0 : 1,
+        label: 'Proof of Delivery (Optional)',
+        passed: true,
+        blockingCount: 0,
         details:
           verifiedPodCount > 0
             ? `${verifiedPodCount} verified POD record(s)`
-            : 'No verified Proof of Delivery found',
+            : 'Optional — No Proof of Delivery uploaded',
       },
       {
         key: 'mandatoryDocsComplete',

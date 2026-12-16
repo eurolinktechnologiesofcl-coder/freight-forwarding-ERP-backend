@@ -170,7 +170,7 @@ describe('JobCostingService & JobClosureService (CLS-01 to CLS-05)', () => {
         }),
       },
       proofOfDelivery: { count: vi.fn().mockResolvedValue(0) },
-      jobDocumentChecklist: { count: vi.fn().mockResolvedValue(0) },
+      jobDocumentChecklist: { count: vi.fn().mockResolvedValueOnce(1).mockResolvedValue(0) },
       apBill: { count: vi.fn().mockResolvedValue(0) },
       arInvoice: { count: vi.fn().mockResolvedValue(0) },
       arReceipt: { count: vi.fn().mockResolvedValue(0) },
@@ -186,7 +186,6 @@ describe('JobCostingService & JobClosureService (CLS-01 to CLS-05)', () => {
       UnprocessableEntityException,
     );
 
-    prismaMock.proofOfDelivery.count.mockResolvedValue(1);
     const closed = await closureService.closeJob(jobId, userId);
 
     expect(prismaMock.job.update).toHaveBeenCalledWith(
