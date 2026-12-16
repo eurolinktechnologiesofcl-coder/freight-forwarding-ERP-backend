@@ -7,6 +7,7 @@ import {
   ApprovalRequestStatus,
   ArAllocationStatus,
   ArInvoiceStatus,
+  ArNoteType,
   ArReceiptStatus,
   EnquiryStatus,
   JobAccrualStatus,
@@ -14,12 +15,18 @@ import {
   JobClosureStatus,
   JobOperationalStatus,
   JournalEntryStatus,
+  OpeningBalanceDirection,
+  OpeningBalanceStatus,
+  OpeningBalanceType,
   QuotationStatus,
 } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
-import type {
-  AnalyticsFilterDto,
-  FinancialReportFilterDto,
+import {
+  ArAgeingMode,
+  ArReportType,
+  type AnalyticsFilterDto,
+  type ArReportFilterDto,
+  type FinancialReportFilterDto,
 } from './dto/reports.dto.js';
 
 @Injectable()
@@ -802,6 +809,574 @@ export class ReportsService {
       outputTaxBase,
       inputTaxBase,
       netTaxPayableBase: Number((outputTaxBase - inputTaxBase).toFixed(2)),
+    };
+  }
+
+  async getArReport(filters: ArReportFilterDto) {
+    const reportType = filters.reportType ?? ArReportType.MASTER_LISTING;
+    const asOfDate = filters.asOfDate
+      ? new Date(filters.asOfDate)
+      : filters.toDate
+        ? new Date(filters.toDate)
+        : new Date();
+    const fromDate = filters.fromDate ? new Date(filters.fromDate) : undefined;
+    const toDate = filters.toDate ? new Date(filters.toDate) : undefined;
+
+    const baseConfig = await this.prisma.accountingConfig.findFirst({
+      where: { isActive: true },
+      orderBy: { createdAt: 'asc' },
+      select: { baseCurrency: { select: { code: true } } },
+    });
+    const baseCurrencyCode = baseConfig?.baseCurrency?.code ?? 'USD';
+
+    const customerWhere = filters.customerId
+      ? { id: filters.customerId }
+      : undefined;
+
+    const [customers, invoices, receipts, notes, openingBalances] =
+      await Promise.all([
+        this.prisma.customer.findMany({
+          where: customerWhere,
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            paymentTermsDays: true,
+            isActive: true,
+            defaultCurrency: { select: { code: true } },
+            creditProfile: { select: { creditLimit: true, isOnHold: true } },
+          },
+          orderBy: { name: 'asc' },
+        }),
+        this.prisma.arInvoice.findMany({
+          where: {
+            ...(filters.customerId ? { customerId: filters.customerId } : {}),
+            ...(filters.currencyId ? { currencyId: filters.currencyId } : {}),
+          },
+          include: {
+            customer: { select: { id: true, code: true, name: true } },
+            currency: { select: { code: true } },
+            allocations: {
+              where: { status: ArAllocationStatus.ACTIVE },
+              select: { allocatedAmount: true, allocatedBase: true },
+            },
+          },
+          orderBy: { invoiceDate: 'asc' },
+        }),
+        this.prisma.arReceipt.findMany({
+          where: {
+            ...(filters.customerId ? { customerId: filters.customerId } : {}),
+            ...(filters.currencyId ? { currencyId: filters.currencyId } : {}),
+          },
+          include: {
+            customer: { select: { id: true, code: true, name: true } },
+            currency: { select: { code: true } },
+          },
+          orderBy: { receiptDate: 'asc' },
+        }),
+        this.prisma.arCreditDebitNote.findMany({
+          where: {
+            ...(filters.customerId ? { customerId: filters.customerId } : {}),
+            ...(filters.currencyId ? { currencyId: filters.currencyId } : {}),
+          },
+          include: {
+            customer: { select: { id: true, code: true, name: true } },
+            currency: { select: { code: true } },
+          },
+          orderBy: { noteDate: 'asc' },
+        }),
+        this.prisma.openingBalance.findMany({
+          where: {
+            balanceType: OpeningBalanceType.AR,
+            status: OpeningBalanceStatus.POSTED,
+            ...(filters.customerId ? { customerId: filters.customerId } : {}),
+            ...(filters.currencyId ? { currencyId: filters.currencyId } : {}),
+          },
+          orderBy: { asOfDate: 'asc' },
+        }),
+      ]);
+
+    const inDateRange = (d: Date) => {
+      if (fromDate && d < fromDate) return false;
+      if (toDate && d > toDate) return false;
+      return true;
+    };
+
+    if (reportType === ArReportType.CANCELLED_SAME_DAY) {
+      const sameDay = (a: Date, b: Date) =>
+        a.toISOString().slice(0, 10) === b.toISOString().slice(0, 10);
+      const rows = [
+        ...invoices
+          .filter(
+            (inv) =>
+              inv.status === ArInvoiceStatus.CANCELLED &&
+              sameDay(inv.createdAt, inv.updatedAt) &&
+              inDateRange(inv.invoiceDate),
+          )
+          .map((inv) => ({
+            docType: 'AR_INVOICE',
+            docNumber: inv.invoiceNumber ?? inv.id,
+            date: inv.invoiceDate.toISOString().slice(0, 10),
+            customerCode: inv.customer.code,
+            customerName: inv.customer.name,
+            currency: inv.currency.code,
+            amount: Number(inv.totalAmount),
+            amountBase: Number(inv.totalBase),
+            status: inv.status,
+          })),
+        ...receipts
+          .filter(
+            (r) =>
+              r.status === ArReceiptStatus.REVERSED &&
+              sameDay(r.createdAt, r.updatedAt) &&
+              inDateRange(r.receiptDate),
+          )
+          .map((r) => ({
+            docType: 'AR_RECEIPT',
+            docNumber: r.receiptNumber ?? r.id,
+            date: r.receiptDate.toISOString().slice(0, 10),
+            customerCode: r.customer.code,
+            customerName: r.customer.name,
+            currency: r.currency.code,
+            amount: Number(r.amount),
+            amountBase: Number(r.amountBase),
+            status: r.status,
+          })),
+        ...notes
+          .filter(
+            (n) =>
+              n.status === 'CANCELLED' &&
+              sameDay(n.createdAt, n.updatedAt) &&
+              inDateRange(n.noteDate),
+          )
+          .map((n) => ({
+            docType: n.noteType,
+            docNumber: n.noteNumber,
+            date: n.noteDate.toISOString().slice(0, 10),
+            customerCode: n.customer.code,
+            customerName: n.customer.name,
+            currency: n.currency.code,
+            amount: Number(n.amount),
+            amountBase: Number(n.amountBase),
+            status: n.status,
+          })),
+      ];
+      return {
+        reportType,
+        baseCurrencyCode,
+        asOfDate: asOfDate.toISOString().slice(0, 10),
+        rows,
+        summary: { count: rows.length },
+      };
+    }
+
+    if (reportType === ArReportType.TRANSACTIONS_LIST) {
+      const rows = [
+        ...invoices
+          .filter((inv) => inDateRange(inv.invoiceDate))
+          .map((inv) => ({
+            docType: 'INVOICE',
+            docNumber: inv.invoiceNumber ?? inv.id,
+            date: inv.invoiceDate.toISOString().slice(0, 10),
+            customerCode: inv.customer.code,
+            customerName: inv.customer.name,
+            currency: inv.currency.code,
+            debitBase: Number(inv.totalBase),
+            creditBase: 0,
+            status: inv.status,
+          })),
+        ...notes
+          .filter((n) => inDateRange(n.noteDate))
+          .map((n) => ({
+            docType: n.noteType,
+            docNumber: n.noteNumber,
+            date: n.noteDate.toISOString().slice(0, 10),
+            customerCode: n.customer.code,
+            customerName: n.customer.name,
+            currency: n.currency.code,
+            debitBase:
+              n.noteType === ArNoteType.DEBIT_NOTE
+                ? Number(n.amountBase)
+                : 0,
+            creditBase:
+              n.noteType === ArNoteType.CREDIT_NOTE
+                ? Number(n.amountBase)
+                : 0,
+            status: n.status,
+          })),
+        ...receipts
+          .filter((r) => inDateRange(r.receiptDate))
+          .map((r) => ({
+            docType: 'RECEIPT',
+            docNumber: r.receiptNumber ?? r.id,
+            date: r.receiptDate.toISOString().slice(0, 10),
+            customerCode: r.customer.code,
+            customerName: r.customer.name,
+            currency: r.currency.code,
+            debitBase: 0,
+            creditBase: Number(r.amountBase),
+            status: r.status,
+          })),
+      ].sort((a, b) => a.date.localeCompare(b.date));
+
+      return {
+        reportType,
+        baseCurrencyCode,
+        asOfDate: asOfDate.toISOString().slice(0, 10),
+        rows,
+        summary: {
+          count: rows.length,
+          totalDebitBase: Number(
+            rows.reduce((s, r) => s + r.debitBase, 0).toFixed(2),
+          ),
+          totalCreditBase: Number(
+            rows.reduce((s, r) => s + r.creditBase, 0).toFixed(2),
+          ),
+        },
+      };
+    }
+
+    if (
+      reportType === ArReportType.DETAILED_LEDGER ||
+      reportType === ArReportType.SOA_CURRENCY
+    ) {
+      const custById = new Map(customers.map((c) => [c.id, c]));
+      const rawEntries: Array<{
+        customerId: string;
+        customerCode: string;
+        customerName: string;
+        date: string;
+        docType: string;
+        docNumber: string;
+        currency: string;
+        debitTx: number;
+        creditTx: number;
+        debitBase: number;
+        creditBase: number;
+      }> = [];
+
+      for (const ob of openingBalances) {
+        if (!ob.customerId || !inDateRange(ob.asOfDate)) continue;
+        const c = custById.get(ob.customerId);
+        const isDr = ob.direction === OpeningBalanceDirection.DEBIT;
+        rawEntries.push({
+          customerId: ob.customerId,
+          customerCode: c?.code ?? '',
+          customerName: c?.name ?? 'Customer',
+          date: ob.asOfDate.toISOString().slice(0, 10),
+          docType: 'OPENING_BAL',
+          docNumber: ob.entryNumber,
+          currency: baseCurrencyCode,
+          debitTx: isDr ? Number(ob.amount) : 0,
+          creditTx: isDr ? 0 : Number(ob.amount),
+          debitBase: isDr ? Number(ob.amountBase) : 0,
+          creditBase: isDr ? 0 : Number(ob.amountBase),
+        });
+      }
+
+      for (const inv of invoices) {
+        if (
+          inv.status !== ArInvoiceStatus.POSTED ||
+          !inDateRange(inv.invoiceDate)
+        ) {
+          continue;
+        }
+        rawEntries.push({
+          customerId: inv.customerId,
+          customerCode: inv.customer.code,
+          customerName: inv.customer.name,
+          date: inv.invoiceDate.toISOString().slice(0, 10),
+          docType: 'AR_INVOICE',
+          docNumber: inv.invoiceNumber ?? inv.id,
+          currency: inv.currency.code,
+          debitTx: Number(inv.totalAmount),
+          creditTx: 0,
+          debitBase: Number(inv.totalBase),
+          creditBase: 0,
+        });
+      }
+
+      for (const n of notes) {
+        if (
+          n.status !== 'POSTED' ||
+          !inDateRange(n.noteDate)
+        ) {
+          continue;
+        }
+        const isDr = n.noteType === ArNoteType.DEBIT_NOTE;
+        rawEntries.push({
+          customerId: n.customerId,
+          customerCode: n.customer.code,
+          customerName: n.customer.name,
+          date: n.noteDate.toISOString().slice(0, 10),
+          docType: n.noteType,
+          docNumber: n.noteNumber,
+          currency: n.currency.code,
+          debitTx: isDr ? Number(n.amount) : 0,
+          creditTx: isDr ? 0 : Number(n.amount),
+          debitBase: isDr ? Number(n.amountBase) : 0,
+          creditBase: isDr ? 0 : Number(n.amountBase),
+        });
+      }
+
+      for (const r of receipts) {
+        if (
+          r.status !== ArReceiptStatus.POSTED ||
+          !inDateRange(r.receiptDate)
+        ) {
+          continue;
+        }
+        rawEntries.push({
+          customerId: r.customerId,
+          customerCode: r.customer.code,
+          customerName: r.customer.name,
+          date: r.receiptDate.toISOString().slice(0, 10),
+          docType: 'AR_RECEIPT',
+          docNumber: r.receiptNumber ?? r.id,
+          currency: r.currency.code,
+          debitTx: 0,
+          creditTx: Number(r.amount),
+          debitBase: 0,
+          creditBase: Number(r.amountBase),
+        });
+      }
+
+      rawEntries.sort(
+        (a, b) =>
+          a.customerName.localeCompare(b.customerName) ||
+          a.date.localeCompare(b.date),
+      );
+      const runningByCust = new Map<string, number>();
+      const rows = rawEntries.map((r) => {
+        const nextBal =
+          (runningByCust.get(r.customerId) ?? 0) + r.debitBase - r.creditBase;
+        runningByCust.set(r.customerId, nextBal);
+        return { ...r, runningBalanceBase: Number(nextBal.toFixed(2)) };
+      });
+
+      return {
+        reportType,
+        baseCurrencyCode,
+        asOfDate: asOfDate.toISOString().slice(0, 10),
+        rows,
+        summary: {
+          count: rows.length,
+          totalDebitBase: Number(
+            rows.reduce((s, r) => s + r.debitBase, 0).toFixed(2),
+          ),
+          totalCreditBase: Number(
+            rows.reduce((s, r) => s + r.creditBase, 0).toFixed(2),
+          ),
+        },
+      };
+    }
+
+    if (reportType === ArReportType.SOA_OUTSTANDING) {
+      const rows = invoices
+        .filter((inv) => inv.status === ArInvoiceStatus.POSTED)
+        .map((inv) => {
+          const allocatedTx = inv.allocations.reduce(
+            (s, a) => s + Number(a.allocatedAmount),
+            0,
+          );
+          const allocatedBase = inv.allocations.reduce(
+            (s, a) => s + Number(a.allocatedBase),
+            0,
+          );
+          const outstandingTx = Number(
+            (Number(inv.totalAmount) - allocatedTx).toFixed(2),
+          );
+          const outstandingBase = Number(
+            (Number(inv.totalBase) - allocatedBase).toFixed(2),
+          );
+          const refDate = inv.dueDate ?? inv.invoiceDate;
+          const daysOverdue = Math.max(
+            0,
+            Math.floor(
+              (asOfDate.getTime() - refDate.getTime()) / 86400000,
+            ),
+          );
+          return {
+            docNumber: inv.invoiceNumber ?? inv.id,
+            invoiceDate: inv.invoiceDate.toISOString().slice(0, 10),
+            dueDate: inv.dueDate ? inv.dueDate.toISOString().slice(0, 10) : '—',
+            customerCode: inv.customer.code,
+            customerName: inv.customer.name,
+            currency: inv.currency.code,
+            totalTx: Number(inv.totalAmount),
+            outstandingTx,
+            outstandingBase,
+            daysOverdue,
+          };
+        })
+        .filter((r) => r.outstandingBase > 0.005);
+
+      return {
+        reportType,
+        baseCurrencyCode,
+        asOfDate: asOfDate.toISOString().slice(0, 10),
+        rows,
+        summary: {
+          count: rows.length,
+          totalOutstandingBase: Number(
+            rows.reduce((s, r) => s + r.outstandingBase, 0).toFixed(2),
+          ),
+        },
+      };
+    }
+
+    if (reportType === ArReportType.AGE_ANALYSIS) {
+      const mode = filters.ageingMode ?? ArAgeingMode.CURRENT;
+      const byCust = new Map<
+        string,
+        {
+          customerCode: string;
+          customerName: string;
+          current: number;
+          days1To30: number;
+          days31To60: number;
+          days61To90: number;
+          days90Plus: number;
+          total: number;
+        }
+      >();
+
+      for (const inv of invoices) {
+        if (inv.status !== ArInvoiceStatus.POSTED) continue;
+        if (mode === ArAgeingMode.AS_ON_DATE && inv.invoiceDate > asOfDate) {
+          continue;
+        }
+        const allocatedBase = inv.allocations.reduce(
+          (s, a) => s + Number(a.allocatedBase),
+          0,
+        );
+        const outstanding = Number(inv.totalBase) - allocatedBase;
+        if (outstanding <= 0.005) continue;
+
+        const bucket = byCust.get(inv.customerId) ?? {
+          customerCode: inv.customer.code,
+          customerName: inv.customer.name,
+          current: 0,
+          days1To30: 0,
+          days31To60: 0,
+          days61To90: 0,
+          days90Plus: 0,
+          total: 0,
+        };
+        const refDate = inv.dueDate ?? inv.invoiceDate;
+        const days = Math.floor(
+          (asOfDate.getTime() - refDate.getTime()) / 86400000,
+        );
+        if (days <= 0) bucket.current += outstanding;
+        else if (days <= 30) bucket.days1To30 += outstanding;
+        else if (days <= 60) bucket.days31To60 += outstanding;
+        else if (days <= 90) bucket.days61To90 += outstanding;
+        else bucket.days90Plus += outstanding;
+        bucket.total += outstanding;
+        byCust.set(inv.customerId, bucket);
+      }
+
+      const rows = Array.from(byCust.values()).map((b) => ({
+        customerCode: b.customerCode,
+        customerName: b.customerName,
+        current: Number(b.current.toFixed(2)),
+        days1To30: Number(b.days1To30.toFixed(2)),
+        days31To60: Number(b.days31To60.toFixed(2)),
+        days61To90: Number(b.days61To90.toFixed(2)),
+        days90Plus: Number(b.days90Plus.toFixed(2)),
+        total: Number(b.total.toFixed(2)),
+      }));
+
+      return {
+        reportType,
+        ageingMode: mode,
+        baseCurrencyCode,
+        asOfDate: asOfDate.toISOString().slice(0, 10),
+        rows,
+        summary: {
+          count: rows.length,
+          totalOutstandingBase: Number(
+            rows.reduce((s, r) => s + r.total, 0).toFixed(2),
+          ),
+        },
+      };
+    }
+
+    // MASTER_LISTING or CREDIT_BALANCE
+    const stats = new Map<
+      string,
+      { invoiced: number; received: number; opening: number; notesNet: number }
+    >();
+    const ensure = (id: string) => {
+      let s = stats.get(id);
+      if (!s) {
+        s = { invoiced: 0, received: 0, opening: 0, notesNet: 0 };
+        stats.set(id, s);
+      }
+      return s;
+    };
+
+    for (const inv of invoices) {
+      if (inv.status === ArInvoiceStatus.POSTED) {
+        ensure(inv.customerId).invoiced += Number(inv.totalBase);
+      }
+    }
+    for (const r of receipts) {
+      if (r.status === ArReceiptStatus.POSTED) {
+        ensure(r.customerId).received += Number(r.amountBase);
+      }
+    }
+    for (const n of notes) {
+      if (n.status === 'POSTED') {
+        const sign = n.noteType === ArNoteType.DEBIT_NOTE ? 1 : -1;
+        ensure(n.customerId).notesNet += sign * Number(n.amountBase);
+      }
+    }
+    for (const ob of openingBalances) {
+      if (!ob.customerId) continue;
+      const sign = ob.direction === OpeningBalanceDirection.DEBIT ? 1 : -1;
+      ensure(ob.customerId).opening += sign * Number(ob.amountBase);
+    }
+
+    let rows = customers.map((c) => {
+      const s = stats.get(c.id) ?? {
+        invoiced: 0,
+        received: 0,
+        opening: 0,
+        notesNet: 0,
+      };
+      const netBalance = Number(
+        (s.opening + s.invoiced + s.notesNet - s.received).toFixed(2),
+      );
+      return {
+        customerCode: c.code,
+        customerName: c.name,
+        currency: c.defaultCurrency?.code ?? baseCurrencyCode,
+        paymentTermsDays: c.paymentTermsDays ?? 0,
+        creditLimit: Number(c.creditProfile?.creditLimit ?? 0),
+        isOnHold: Boolean(c.creditProfile?.isOnHold),
+        totalInvoicedBase: Number(s.invoiced.toFixed(2)),
+        totalReceivedBase: Number(s.received.toFixed(2)),
+        netBalanceBase: netBalance,
+        isActive: c.isActive,
+      };
+    });
+
+    if (reportType === ArReportType.CREDIT_BALANCE) {
+      rows = rows.filter((r) => r.netBalanceBase < -0.005);
+    }
+
+    return {
+      reportType,
+      baseCurrencyCode,
+      asOfDate: asOfDate.toISOString().slice(0, 10),
+      rows,
+      summary: {
+        count: rows.length,
+        totalBalanceBase: Number(
+          rows.reduce((s, r) => s + r.netBalanceBase, 0).toFixed(2),
+        ),
+      },
     };
   }
 }

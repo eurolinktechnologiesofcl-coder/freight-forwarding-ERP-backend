@@ -60,3 +60,50 @@ export class FinancialReportFilterDto {
   @IsUUID()
   currencyId?: string;
 }
+
+export enum ArReportType {
+  MASTER_LISTING = 'MASTER_LISTING',
+  DETAILED_LEDGER = 'DETAILED_LEDGER',
+  SOA_CURRENCY = 'SOA_CURRENCY',
+  SOA_OUTSTANDING = 'SOA_OUTSTANDING',
+  AGE_ANALYSIS = 'AGE_ANALYSIS',
+  CREDIT_BALANCE = 'CREDIT_BALANCE',
+  TRANSACTIONS_LIST = 'TRANSACTIONS_LIST',
+  CANCELLED_SAME_DAY = 'CANCELLED_SAME_DAY',
+}
+
+export enum ArAgeingMode {
+  CURRENT = 'CURRENT',
+  AUDIT = 'AUDIT',
+  AS_ON_DATE = 'AS_ON_DATE',
+}
+
+export class ArReportFilterDto {
+  @IsOptional()
+  @IsEnum(ArReportType)
+  reportType?: ArReportType;
+
+  @IsOptional()
+  @IsEnum(ArAgeingMode)
+  ageingMode?: ArAgeingMode;
+
+  @IsOptional()
+  @IsUUID()
+  customerId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  currencyId?: string;
+
+  @IsOptional()
+  @IsDateString()
+  fromDate?: string;
+
+  @IsOptional()
+  @IsDateString()
+  toDate?: string;
+
+  @IsOptional()
+  @IsDateString()
+  asOfDate?: string;
+}
