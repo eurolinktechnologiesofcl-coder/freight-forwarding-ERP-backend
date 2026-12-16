@@ -107,3 +107,48 @@ export class ArReportFilterDto {
   @IsDateString()
   asOfDate?: string;
 }
+
+export enum ApReportType {
+  MASTER_LISTING = 'MASTER_LISTING',
+  AGE_ANALYSIS = 'AGE_ANALYSIS',
+  DETAILED_LEDGER = 'DETAILED_LEDGER',
+  SOA_DAILY_CURRENCY = 'SOA_DAILY_CURRENCY',
+  TRANSACTIONS_LIST = 'TRANSACTIONS_LIST',
+  DEBIT_BALANCE = 'DEBIT_BALANCE',
+  CONSOLIDATED_SOA = 'CONSOLIDATED_SOA',
+}
+
+export enum ApAgeingMode {
+  AUDIT = 'AUDIT',
+  CURRENCY_CONVERSION = 'CURRENCY_CONVERSION',
+}
+
+export class ApReportFilterDto {
+  @IsOptional()
+  @IsEnum(ApReportType)
+  reportType?: ApReportType;
+
+  @IsOptional()
+  @IsEnum(ApAgeingMode)
+  ageingMode?: ApAgeingMode;
+
+  @IsOptional()
+  @IsUUID()
+  vendorId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  currencyId?: string;
+
+  @IsOptional()
+  @IsDateString()
+  fromDate?: string;
+
+  @IsOptional()
+  @IsDateString()
+  toDate?: string;
+
+  @IsOptional()
+  @IsDateString()
+  asOfDate?: string;
+}

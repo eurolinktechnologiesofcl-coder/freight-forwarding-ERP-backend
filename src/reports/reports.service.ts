@@ -22,9 +22,12 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
 import {
+  ApAgeingMode,
+  ApReportType,
   ArAgeingMode,
   ArReportType,
   type AnalyticsFilterDto,
+  type ApReportFilterDto,
   type ArReportFilterDto,
   type FinancialReportFilterDto,
 } from './dto/reports.dto.js';
@@ -1374,6 +1377,448 @@ export class ReportsService {
       summary: {
         count: rows.length,
         totalBalanceBase: Number(
+          rows.reduce((s, r) => s + r.netBalanceBase, 0).toFixed(2),
+        ),
+      },
+    };
+  }
+
+  async getApReport(filters: ApReportFilterDto): Promise<{
+    reportType: ApReportType;
+    ageingMode?: ApAgeingMode;
+    baseCurrencyCode: string;
+    asOfDate: string;
+    rows: Array<Record<string, unknown>>;
+    summary: Record<string, number>;
+  }> {
+    const reportType = filters.reportType ?? ApReportType.MASTER_LISTING;
+    const asOfDate = filters.asOfDate
+      ? new Date(filters.asOfDate)
+      : filters.toDate
+        ? new Date(filters.toDate)
+        : new Date();
+    const fromDate = filters.fromDate ? new Date(filters.fromDate) : undefined;
+    const toDate = filters.toDate ? new Date(filters.toDate) : undefined;
+
+    const baseConfig = await this.prisma.accountingConfig.findFirst({
+      where: { isActive: true },
+      orderBy: { createdAt: 'asc' },
+      select: { baseCurrency: { select: { code: true } } },
+    });
+    const baseCurrencyCode = baseConfig?.baseCurrency?.code ?? 'USD';
+
+    const [vendors, bills, payments, openingBalances] = await Promise.all([
+      this.prisma.vendor.findMany({
+        where: filters.vendorId ? { id: filters.vendorId } : undefined,
+        select: {
+          id: true,
+          code: true,
+          name: true,
+          vendorType: true,
+          paymentTermsDays: true,
+          isActive: true,
+          defaultCurrency: { select: { code: true } },
+        },
+        orderBy: { name: 'asc' },
+      }),
+      this.prisma.apBill.findMany({
+        where: {
+          ...(filters.vendorId ? { vendorId: filters.vendorId } : {}),
+          ...(filters.currencyId ? { currencyId: filters.currencyId } : {}),
+        },
+        include: {
+          vendor: { select: { id: true, code: true, name: true } },
+          currency: { select: { code: true } },
+          allocations: {
+            where: { status: ApAllocationStatus.ACTIVE },
+            select: { allocatedAmount: true, allocatedBase: true },
+          },
+        },
+        orderBy: { invoiceDate: 'asc' },
+      }),
+      this.prisma.apPayment.findMany({
+        where: {
+          ...(filters.vendorId ? { vendorId: filters.vendorId } : {}),
+          ...(filters.currencyId ? { currencyId: filters.currencyId } : {}),
+        },
+        include: {
+          vendor: { select: { id: true, code: true, name: true } },
+          currency: { select: { code: true } },
+        },
+        orderBy: { paymentDate: 'asc' },
+      }),
+      this.prisma.openingBalance.findMany({
+        where: {
+          balanceType: OpeningBalanceType.AP,
+          status: OpeningBalanceStatus.POSTED,
+          ...(filters.vendorId ? { vendorId: filters.vendorId } : {}),
+          ...(filters.currencyId ? { currencyId: filters.currencyId } : {}),
+        },
+        orderBy: { asOfDate: 'asc' },
+      }),
+    ]);
+
+    const inDateRange = (d: Date) => {
+      if (fromDate && d < fromDate) return false;
+      if (toDate && d > toDate) return false;
+      return true;
+    };
+
+    if (reportType === ApReportType.CONSOLIDATED_SOA) {
+      const [arSummary, apSummary] = await Promise.all([
+        this.getArReport({
+          reportType: ArReportType.MASTER_LISTING,
+          fromDate: filters.fromDate,
+          toDate: filters.toDate,
+          asOfDate: filters.asOfDate,
+        }),
+        this.getApReport({
+          ...filters,
+          reportType: ApReportType.MASTER_LISTING,
+        }),
+      ]);
+      const rows = [
+        ...arSummary.rows.map((r: Record<string, unknown>) => ({
+          partyType: 'CUSTOMER (AR)',
+          code: r.customerCode,
+          name: r.customerName,
+          currency: r.currency,
+          totalBilledOrInvoicedBase: r.totalInvoicedBase,
+          totalSettledBase: r.totalReceivedBase,
+          netBalanceBase: r.netBalanceBase,
+        })),
+        ...apSummary.rows.map((r: Record<string, unknown>) => ({
+          partyType: 'VENDOR (AP)',
+          code: r.vendorCode,
+          name: r.vendorName,
+          currency: r.currency,
+          totalBilledOrInvoicedBase: r.totalBilledBase,
+          totalSettledBase: r.totalPaidBase,
+          netBalanceBase: r.netBalanceBase,
+        })),
+      ];
+      const totalAr = Number(
+        (arSummary.summary as Record<string, unknown>).totalBalanceBase ?? 0,
+      );
+      const totalAp = Number(
+        (apSummary.summary as Record<string, unknown>).totalBalanceBase ?? 0,
+      );
+      return {
+        reportType,
+        baseCurrencyCode,
+        asOfDate: asOfDate.toISOString().slice(0, 10),
+        rows,
+        summary: {
+          count: rows.length,
+          totalArReceivableBase: totalAr,
+          totalApPayableBase: totalAp,
+          netPositionBase: Number((totalAr - totalAp).toFixed(2)),
+        },
+      };
+    }
+
+    if (reportType === ApReportType.TRANSACTIONS_LIST) {
+      const rows = [
+        ...bills
+          .filter((b) => inDateRange(b.invoiceDate))
+          .map((b) => ({
+            docType: 'AP_BILL',
+            docNumber: b.billNumber ?? b.vendorInvoiceNumber,
+            date: b.invoiceDate.toISOString().slice(0, 10),
+            vendorCode: b.vendor.code,
+            vendorName: b.vendor.name,
+            currency: b.currency.code,
+            creditBase: Number(b.totalBase),
+            debitBase: 0,
+            status: b.status,
+          })),
+        ...payments
+          .filter((p) => inDateRange(p.paymentDate))
+          .map((p) => ({
+            docType: 'AP_PAYMENT',
+            docNumber: p.paymentNumber ?? p.id,
+            date: p.paymentDate.toISOString().slice(0, 10),
+            vendorCode: p.vendor.code,
+            vendorName: p.vendor.name,
+            currency: p.currency.code,
+            creditBase: 0,
+            debitBase: Number(p.amountBase),
+            status: p.status,
+          })),
+      ].sort((a, b) => a.date.localeCompare(b.date));
+
+      return {
+        reportType,
+        baseCurrencyCode,
+        asOfDate: asOfDate.toISOString().slice(0, 10),
+        rows,
+        summary: {
+          count: rows.length,
+          totalBilledBase: Number(
+            rows.reduce((s, r) => s + r.creditBase, 0).toFixed(2),
+          ),
+          totalPaidBase: Number(
+            rows.reduce((s, r) => s + r.debitBase, 0).toFixed(2),
+          ),
+        },
+      };
+    }
+
+    if (
+      reportType === ApReportType.DETAILED_LEDGER ||
+      reportType === ApReportType.SOA_DAILY_CURRENCY
+    ) {
+      const vendById = new Map(vendors.map((v) => [v.id, v]));
+      const rawEntries: Array<{
+        vendorId: string;
+        vendorCode: string;
+        vendorName: string;
+        date: string;
+        docType: string;
+        docNumber: string;
+        currency: string;
+        debitTx: number;
+        creditTx: number;
+        debitBase: number;
+        creditBase: number;
+      }> = [];
+
+      for (const ob of openingBalances) {
+        if (!ob.vendorId || !inDateRange(ob.asOfDate)) continue;
+        const v = vendById.get(ob.vendorId);
+        const isCr = ob.direction === OpeningBalanceDirection.CREDIT;
+        rawEntries.push({
+          vendorId: ob.vendorId,
+          vendorCode: v?.code ?? '',
+          vendorName: v?.name ?? 'Vendor',
+          date: ob.asOfDate.toISOString().slice(0, 10),
+          docType: 'OPENING_BAL',
+          docNumber: ob.entryNumber,
+          currency: baseCurrencyCode,
+          debitTx: isCr ? 0 : Number(ob.amount),
+          creditTx: isCr ? Number(ob.amount) : 0,
+          debitBase: isCr ? 0 : Number(ob.amountBase),
+          creditBase: isCr ? Number(ob.amountBase) : 0,
+        });
+      }
+
+      for (const b of bills) {
+        if (b.status !== ApBillStatus.POSTED || !inDateRange(b.invoiceDate)) {
+          continue;
+        }
+        rawEntries.push({
+          vendorId: b.vendorId,
+          vendorCode: b.vendor.code,
+          vendorName: b.vendor.name,
+          date: b.invoiceDate.toISOString().slice(0, 10),
+          docType: 'AP_BILL',
+          docNumber: b.billNumber ?? b.vendorInvoiceNumber,
+          currency: b.currency.code,
+          debitTx: 0,
+          creditTx: Number(b.totalAmount),
+          debitBase: 0,
+          creditBase: Number(b.totalBase),
+        });
+      }
+
+      for (const p of payments) {
+        if (
+          p.status !== ApPaymentStatus.POSTED ||
+          !inDateRange(p.paymentDate)
+        ) {
+          continue;
+        }
+        rawEntries.push({
+          vendorId: p.vendorId,
+          vendorCode: p.vendor.code,
+          vendorName: p.vendor.name,
+          date: p.paymentDate.toISOString().slice(0, 10),
+          docType: 'AP_PAYMENT',
+          docNumber: p.paymentNumber ?? p.id,
+          currency: p.currency.code,
+          debitTx: Number(p.amount),
+          creditTx: 0,
+          debitBase: Number(p.amountBase),
+          creditBase: 0,
+        });
+      }
+
+      rawEntries.sort(
+        (a, b) =>
+          a.vendorName.localeCompare(b.vendorName) ||
+          a.date.localeCompare(b.date),
+      );
+      const runningByVend = new Map<string, number>();
+      const rows = rawEntries.map((r) => {
+        const nextBal =
+          (runningByVend.get(r.vendorId) ?? 0) + r.creditBase - r.debitBase;
+        runningByVend.set(r.vendorId, nextBal);
+        return { ...r, runningBalanceBase: Number(nextBal.toFixed(2)) };
+      });
+
+      return {
+        reportType,
+        baseCurrencyCode,
+        asOfDate: asOfDate.toISOString().slice(0, 10),
+        rows,
+        summary: {
+          count: rows.length,
+          totalBilledBase: Number(
+            rows.reduce((s, r) => s + r.creditBase, 0).toFixed(2),
+          ),
+          totalPaidBase: Number(
+            rows.reduce((s, r) => s + r.debitBase, 0).toFixed(2),
+          ),
+        },
+      };
+    }
+
+    if (reportType === ApReportType.AGE_ANALYSIS) {
+      const mode = filters.ageingMode ?? ApAgeingMode.AUDIT;
+      const byVend = new Map<
+        string,
+        {
+          vendorCode: string;
+          vendorName: string;
+          currency: string;
+          current: number;
+          days1To30: number;
+          days31To60: number;
+          days61To90: number;
+          days90Plus: number;
+          total: number;
+        }
+      >();
+
+      for (const b of bills) {
+        if (b.status !== ApBillStatus.POSTED) continue;
+        const allocated =
+          mode === ApAgeingMode.CURRENCY_CONVERSION
+            ? b.allocations.reduce((s, a) => s + Number(a.allocatedBase), 0)
+            : b.allocations.reduce((s, a) => s + Number(a.allocatedAmount), 0);
+        const totalAmt =
+          mode === ApAgeingMode.CURRENCY_CONVERSION
+            ? Number(b.totalBase)
+            : Number(b.totalAmount);
+        const outstanding = totalAmt - allocated;
+        if (outstanding <= 0.005) continue;
+
+        const key =
+          mode === ApAgeingMode.CURRENCY_CONVERSION
+            ? b.vendorId
+            : `${b.vendorId}:${b.currency.code}`;
+        const bucket = byVend.get(key) ?? {
+          vendorCode: b.vendor.code,
+          vendorName: b.vendor.name,
+          currency:
+            mode === ApAgeingMode.CURRENCY_CONVERSION
+              ? baseCurrencyCode
+              : b.currency.code,
+          current: 0,
+          days1To30: 0,
+          days31To60: 0,
+          days61To90: 0,
+          days90Plus: 0,
+          total: 0,
+        };
+        const refDate = b.dueDate ?? b.invoiceDate;
+        const days = Math.floor(
+          (asOfDate.getTime() - refDate.getTime()) / 86400000,
+        );
+        if (days <= 0) bucket.current += outstanding;
+        else if (days <= 30) bucket.days1To30 += outstanding;
+        else if (days <= 60) bucket.days31To60 += outstanding;
+        else if (days <= 90) bucket.days61To90 += outstanding;
+        else bucket.days90Plus += outstanding;
+        bucket.total += outstanding;
+        byVend.set(key, bucket);
+      }
+
+      const rows = Array.from(byVend.values()).map((b) => ({
+        vendorCode: b.vendorCode,
+        vendorName: b.vendorName,
+        currency: b.currency,
+        current: Number(b.current.toFixed(2)),
+        days1To30: Number(b.days1To30.toFixed(2)),
+        days31To60: Number(b.days31To60.toFixed(2)),
+        days61To90: Number(b.days61To90.toFixed(2)),
+        days90Plus: Number(b.days90Plus.toFixed(2)),
+        total: Number(b.total.toFixed(2)),
+      }));
+
+      return {
+        reportType,
+        ageingMode: mode,
+        baseCurrencyCode,
+        asOfDate: asOfDate.toISOString().slice(0, 10),
+        rows,
+        summary: {
+          count: rows.length,
+          totalPayableOutstanding: Number(
+            rows.reduce((s, r) => s + r.total, 0).toFixed(2),
+          ),
+        },
+      };
+    }
+
+    // MASTER_LISTING or DEBIT_BALANCE
+    const stats = new Map<
+      string,
+      { billed: number; paid: number; opening: number }
+    >();
+    const ensure = (id: string) => {
+      let s = stats.get(id);
+      if (!s) {
+        s = { billed: 0, paid: 0, opening: 0 };
+        stats.set(id, s);
+      }
+      return s;
+    };
+
+    for (const b of bills) {
+      if (b.status === ApBillStatus.POSTED) {
+        ensure(b.vendorId).billed += Number(b.totalBase);
+      }
+    }
+    for (const p of payments) {
+      if (p.status === ApPaymentStatus.POSTED) {
+        ensure(p.vendorId).paid += Number(p.amountBase);
+      }
+    }
+    for (const ob of openingBalances) {
+      if (!ob.vendorId) continue;
+      const sign = ob.direction === OpeningBalanceDirection.CREDIT ? 1 : -1;
+      ensure(ob.vendorId).opening += sign * Number(ob.amountBase);
+    }
+
+    let rows = vendors.map((v) => {
+      const s = stats.get(v.id) ?? { billed: 0, paid: 0, opening: 0 };
+      const netBalance = Number((s.opening + s.billed - s.paid).toFixed(2));
+      return {
+        vendorCode: v.code,
+        vendorName: v.name,
+        vendorType: v.vendorType,
+        currency: v.defaultCurrency?.code ?? baseCurrencyCode,
+        paymentTermsDays: v.paymentTermsDays ?? 0,
+        totalBilledBase: Number(s.billed.toFixed(2)),
+        totalPaidBase: Number(s.paid.toFixed(2)),
+        netBalanceBase: netBalance,
+        isActive: v.isActive,
+      };
+    });
+
+    if (reportType === ApReportType.DEBIT_BALANCE) {
+      rows = rows.filter((r) => r.netBalanceBase < -0.005);
+    }
+
+    return {
+      reportType,
+      baseCurrencyCode,
+      asOfDate: asOfDate.toISOString().slice(0, 10),
+      rows,
+      summary: {
+        count: rows.length,
+        totalPayableBase: Number(
           rows.reduce((s, r) => s + r.netBalanceBase, 0).toFixed(2),
         ),
       },

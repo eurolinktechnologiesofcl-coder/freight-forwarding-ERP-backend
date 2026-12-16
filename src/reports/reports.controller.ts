@@ -2,6 +2,7 @@ import { Controller, Get, Query } from '@nestjs/common';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator.js';
 import {
   AnalyticsFilterDto,
+  ApReportFilterDto,
   ArReportFilterDto,
   FinancialReportFilterDto,
 } from './dto/reports.dto.js';
@@ -51,5 +52,11 @@ export class ReportsController {
   @RequirePermissions('reports.read')
   getArReport(@Query() filters: ArReportFilterDto) {
     return this.reportsService.getArReport(filters);
+  }
+
+  @Get('ap')
+  @RequirePermissions('reports.read')
+  getApReport(@Query() filters: ApReportFilterDto) {
+    return this.reportsService.getApReport(filters);
   }
 }
