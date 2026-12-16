@@ -227,7 +227,8 @@ describe('PodService', () => {
     errorSpy.mockRestore();
   });
 
-  it('prevents self-verification and self-rejection, and enforces non-empty rejection reason', async () => {
+  it('allows self-verification and self-rejection, and enforces non-empty rejection reason', async () => {
+    const now = new Date();
     txMock.$queryRaw
       .mockResolvedValueOnce([
         {
@@ -247,9 +248,32 @@ describe('PodService', () => {
           status: 'PENDING_VERIFICATION',
           uploaded_by_id: uploaderId,
         },
+      ])
+      .mockResolvedValueOnce([
+        { id: docId, job_id: jobId, is_archived: false, current_version_id: verId },
       ]);
+    txMock.proofOfDelivery.update.mockResolvedValueOnce({
+      id: podId,
+      jobId,
+      documentId: docId,
+      documentVersionId: verId,
+      status: 'VERIFIED',
+      uploadedById: uploaderId,
+      uploadedAt: now,
+      deliveryDateTime: null,
+      verifiedById: uploaderId,
+      verifiedAt: now,
+      rejectionReason: null,
+      remarks: null,
+      createdAt: now,
+      updatedAt: now,
+      documentVersion: null,
+    });
+    txMock.podVerificationHistory.create.mockResolvedValueOnce({ id: 'hist-verify-self' });
 
-    await expect(service.verifyPod(jobId, podId, uploaderId)).rejects.toThrow(ForbiddenException);
+    const verified = await service.verifyPod(jobId, podId, uploaderId);
+    expect(verified.status).toBe('VERIFIED');
+    expect(verified.verifiedById).toBe(uploaderId);
 
     txMock.$queryRaw
       .mockResolvedValueOnce([
@@ -270,11 +294,36 @@ describe('PodService', () => {
           status: 'PENDING_VERIFICATION',
           uploaded_by_id: uploaderId,
         },
+      ])
+      .mockResolvedValueOnce([
+        { id: docId, job_id: jobId, is_archived: false, current_version_id: verId },
       ]);
+    txMock.proofOfDelivery.update.mockResolvedValueOnce({
+      id: podId,
+      jobId,
+      documentId: docId,
+      documentVersionId: verId,
+      status: 'REJECTED',
+      uploadedById: uploaderId,
+      uploadedAt: now,
+      deliveryDateTime: null,
+      verifiedById: null,
+      verifiedAt: null,
+      rejectionReason: 'Unreadable',
+      remarks: null,
+      createdAt: now,
+      updatedAt: now,
+      documentVersion: null,
+    });
+    txMock.podVerificationHistory.create.mockResolvedValueOnce({ id: 'hist-reject-self' });
 
-    await expect(
-      service.rejectPod(jobId, podId, { rejectionReason: 'Unreadable' }, uploaderId),
-    ).rejects.toThrow(ForbiddenException);
+    const rejected = await service.rejectPod(
+      jobId,
+      podId,
+      { rejectionReason: 'Unreadable' },
+      uploaderId,
+    );
+    expect(rejected.status).toBe('REJECTED');
 
     await expect(
       service.rejectPod(jobId, podId, { rejectionReason: '   ' }, verifierId),

@@ -253,9 +253,6 @@ export class PodService {
           `Only PENDING_VERIFICATION PODs can be verified (current: ${pod.status})`,
         );
       }
-      if (pod.uploaded_by_id === actorId) {
-        throw new ForbiddenException('POD uploader cannot verify their own POD');
-      }
 
       const lockedDoc = await this.lockDocumentForJob(tx, jobId, pod.document_id);
       if (lockedDoc.is_archived) {
@@ -358,9 +355,6 @@ export class PodService {
         throw new ConflictException(
           `Only PENDING_VERIFICATION PODs can be rejected (current: ${pod.status})`,
         );
-      }
-      if (pod.uploaded_by_id === actorId) {
-        throw new ForbiddenException('POD uploader cannot reject their own POD');
       }
 
       const lockedDoc = await this.lockDocumentForJob(tx, jobId, pod.document_id);
