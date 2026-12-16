@@ -19,6 +19,7 @@ import { ApprovalPoliciesModule } from './approval-policies/approval-policies.mo
 import { ApprovalsModule } from './approvals/approvals.module.js';
 import { BookingsModule } from './bookings/bookings.module.js';
 import { CarriersModule } from './carriers/carriers.module.js';
+import { CashBookModule } from './cash-book/cash-book.module.js';
 import { ChargeCodesModule } from './charge-codes/charge-codes.module.js';
 import { ChartOfAccountsModule } from './chart-of-accounts/chart-of-accounts.module.js';
 import { ContainerTypesModule } from './container-types/container-types.module.js';
@@ -79,6 +80,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     ApprovalsModule,
     BookingsModule,
     CarriersModule,
+    CashBookModule,
     ChargeCodesModule,
     ChartOfAccountsModule,
     ContainerTypesModule,
