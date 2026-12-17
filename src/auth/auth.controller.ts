@@ -11,13 +11,16 @@ import {
   AuthService,
   type LoginResponse,
   type LogoutResponse,
+  type PasswordResetResponse,
   type RefreshResponse,
 } from './auth.service.js';
 import { AllowAuthenticated } from './decorators/allow-authenticated.decorator.js';
 import { CurrentUser } from './decorators/current-user.decorator.js';
 import { Public } from './decorators/public.decorator.js';
+import { ForgotPasswordDto } from './dto/forgot-password.dto.js';
 import { LoginDto } from './dto/login.dto.js';
 import { RefreshTokenDto } from './dto/refresh-token.dto.js';
+import { ResetPasswordDto } from './dto/reset-password.dto.js';
 import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
 import type { AuthenticatedUser } from './strategies/jwt.strategy.js';
 
@@ -48,6 +51,24 @@ export class AuthController {
     @Body() refreshTokenDto: RefreshTokenDto,
   ): Promise<LogoutResponse> {
     return this.authService.logout(refreshTokenDto);
+  }
+
+  @Public()
+  @Post('forgot-password')
+  @HttpCode(HttpStatus.OK)
+  async forgotPassword(
+    @Body() forgotPasswordDto: ForgotPasswordDto,
+  ): Promise<PasswordResetResponse> {
+    return this.authService.requestPasswordReset(forgotPasswordDto);
+  }
+
+  @Public()
+  @Post('reset-password')
+  @HttpCode(HttpStatus.OK)
+  async resetPassword(
+    @Body() resetPasswordDto: ResetPasswordDto,
+  ): Promise<PasswordResetResponse> {
+    return this.authService.resetPasswordWithOtp(resetPasswordDto);
   }
 
   @Get('me')

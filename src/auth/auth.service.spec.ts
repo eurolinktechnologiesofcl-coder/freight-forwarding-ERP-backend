@@ -1,4 +1,4 @@
-import { UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Test, TestingModule } from '@nestjs/testing';
@@ -6,6 +6,7 @@ import bcrypt from 'bcrypt';
 import crypto from 'node:crypto';
 import { vi } from 'vitest';
 import { PrismaService } from '../database/prisma.service.js';
+import { EMAIL_PROVIDER } from '../notifications/email-provider.interface.js';
 import { AuthService } from './auth.service.js';
 
 const TEST_ACCESS_SECRET = 'unit-test-access-secret';
@@ -21,21 +22,39 @@ function expectedHash(rawToken: string): string {
 describe('AuthService', () => {
   let authService: AuthService;
   let txMock: {
+    user: {
+      update: ReturnType<typeof vi.fn>;
+    };
     refreshToken: {
       findUnique: ReturnType<typeof vi.fn>;
       updateMany: ReturnType<typeof vi.fn>;
+      create: ReturnType<typeof vi.fn>;
+    };
+    systemSetting: {
+      update: ReturnType<typeof vi.fn>;
+    };
+    auditLog: {
       create: ReturnType<typeof vi.fn>;
     };
   };
   let prismaService: {
     user: {
       findUnique: ReturnType<typeof vi.fn>;
+      update: ReturnType<typeof vi.fn>;
     };
     refreshToken: {
       create: ReturnType<typeof vi.fn>;
       updateMany: ReturnType<typeof vi.fn>;
     };
+    systemSetting: {
+      findUnique: ReturnType<typeof vi.fn>;
+      upsert: ReturnType<typeof vi.fn>;
+      update: ReturnType<typeof vi.fn>;
+    };
     $transaction: ReturnType<typeof vi.fn>;
+  };
+  let emailProvider: {
+    sendEmail: ReturnType<typeof vi.fn>;
   };
   let jwtService: {
     signAsync: ReturnType<typeof vi.fn>;
@@ -46,9 +65,18 @@ describe('AuthService', () => {
 
   beforeEach(async () => {
     txMock = {
+      user: {
+        update: vi.fn(),
+      },
       refreshToken: {
         findUnique: vi.fn(),
         updateMany: vi.fn(),
+        create: vi.fn(),
+      },
+      systemSetting: {
+        update: vi.fn(),
+      },
+      auditLog: {
         create: vi.fn(),
       },
     };
@@ -56,15 +84,25 @@ describe('AuthService', () => {
     prismaService = {
       user: {
         findUnique: vi.fn(),
+        update: vi.fn(),
       },
       refreshToken: {
         create: vi.fn(),
         updateMany: vi.fn(),
       },
+      systemSetting: {
+        findUnique: vi.fn(),
+        upsert: vi.fn(),
+        update: vi.fn(),
+      },
       $transaction: vi.fn(
         async (callback: (tx: typeof txMock) => Promise<unknown>) =>
           callback(txMock),
       ),
+    };
+
+    emailProvider = {
+      sendEmail: vi.fn().mockResolvedValue({ status: 'ACCEPTED_BY_SMTP' }),
     };
 
     jwtService = {
@@ -86,6 +124,7 @@ describe('AuthService', () => {
         { provide: PrismaService, useValue: prismaService },
         { provide: JwtService, useValue: jwtService },
         { provide: ConfigService, useValue: configService },
+        { provide: EMAIL_PROVIDER, useValue: emailProvider },
       ],
     }).compile();
 
@@ -429,6 +468,117 @@ describe('AuthService', () => {
       });
 
       expect(result).toEqual({ message: 'Logged out successfully' });
+    });
+  });
+
+  describe('forgotPassword & resetPasswordWithOtp', () => {
+    it('sends a 6-digit OTP email and stores hashed OTP for an active user', async () => {
+      prismaService.user.findUnique.mockResolvedValue({
+        id: 'user-1',
+        name: 'Admin User',
+        email: 'admin@apex.com',
+        isActive: true,
+      });
+      prismaService.systemSetting.upsert.mockResolvedValue({});
+
+      const result = await authService.requestPasswordReset({
+        email: 'admin@apex.com',
+      });
+
+      expect(result.message).toContain('6-digit OTP');
+      expect(prismaService.systemSetting.upsert).toHaveBeenCalledTimes(1);
+      expect(emailProvider.sendEmail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: 'admin@apex.com',
+          subject: expect.stringContaining('OTP'),
+          body: expect.stringMatching(/\b\d{6}\b/),
+        }),
+      );
+    });
+
+    it('returns generic message without sending email when user does not exist', async () => {
+      prismaService.user.findUnique.mockResolvedValue(null);
+
+      const result = await authService.requestPasswordReset({
+        email: 'missing@apex.com',
+      });
+
+      expect(result.message).toContain('6-digit OTP');
+      expect(emailProvider.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it('resets password when OTP matches, revokes refresh tokens, and marks OTP used', async () => {
+      const otp = '123456';
+      const otpHash = crypto
+        .createHmac('sha256', TEST_REFRESH_SECRET)
+        .update(`user-1:${otp}`)
+        .digest('hex');
+
+      prismaService.user.findUnique.mockResolvedValue({
+        id: 'user-1',
+        email: 'admin@apex.com',
+        isActive: true,
+      });
+      prismaService.systemSetting.findUnique.mockResolvedValue({
+        valueJson: {
+          otpHash,
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          attempts: 0,
+          usedAt: null,
+        },
+      });
+
+      const result = await authService.resetPasswordWithOtp({
+        email: 'admin@apex.com',
+        otp,
+        newPassword: 'NewStrongPassword123',
+      });
+
+      expect(result.message).toContain('reset successfully');
+      expect(txMock.user.update).toHaveBeenCalledWith({
+        where: { id: 'user-1' },
+        data: { passwordHash: expect.any(String) },
+      });
+      expect(txMock.refreshToken.updateMany).toHaveBeenCalledTimes(1);
+      expect(txMock.systemSetting.update).toHaveBeenCalledTimes(1);
+      expect(txMock.auditLog.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects invalid OTP and increments attempt counter', async () => {
+      const otpHash = crypto
+        .createHmac('sha256', TEST_REFRESH_SECRET)
+        .update('user-1:654321')
+        .digest('hex');
+
+      prismaService.user.findUnique.mockResolvedValue({
+        id: 'user-1',
+        email: 'admin@apex.com',
+        isActive: true,
+      });
+      prismaService.systemSetting.findUnique.mockResolvedValue({
+        valueJson: {
+          otpHash,
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          attempts: 0,
+          usedAt: null,
+        },
+      });
+
+      await expect(
+        authService.resetPasswordWithOtp({
+          email: 'admin@apex.com',
+          otp: '000000',
+          newPassword: 'NewStrongPassword123',
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(prismaService.systemSetting.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: {
+            valueJson: expect.objectContaining({ attempts: 1 }),
+          },
+        }),
+      );
     });
   });
 });

@@ -1,11 +1,25 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  InternalServerErrorException,
+  Optional,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
+import { Prisma } from '@prisma/client';
 import bcrypt from 'bcrypt';
 import crypto from 'node:crypto';
 import { PrismaService } from '../database/prisma.service.js';
+import {
+  EMAIL_PROVIDER,
+  type EmailProvider,
+} from '../notifications/email-provider.interface.js';
+import { ForgotPasswordDto } from './dto/forgot-password.dto.js';
 import { LoginDto } from './dto/login.dto.js';
 import { RefreshTokenDto } from './dto/refresh-token.dto.js';
+import { ResetPasswordDto } from './dto/reset-password.dto.js';
 
 export interface LoginResponse {
   accessToken: string;
@@ -26,6 +40,21 @@ export interface RefreshResponse {
 export interface LogoutResponse {
   message: string;
 }
+
+export interface PasswordResetResponse {
+  message: string;
+}
+
+interface StoredPasswordResetOtp {
+  otpHash: string;
+  expiresAt: string;
+  attempts: number;
+  usedAt: string | null;
+}
+
+const PASSWORD_RESET_OTP_TTL_MS = 10 * 60 * 1000;
+const PASSWORD_RESET_MAX_ATTEMPTS = 5;
+const PASSWORD_RESET_KEY_PREFIX = 'AUTH_PASSWORD_RESET_OTP:';
 
 type RefreshTxResult =
   | { status: 'NOT_FOUND' }
@@ -69,6 +98,9 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
     configService: ConfigService,
+    @Optional()
+    @Inject(EMAIL_PROVIDER)
+    private readonly emailProvider?: EmailProvider,
   ) {
     const accessSecret = configService.get<string>('JWT_ACCESS_SECRET');
     if (!accessSecret) {
@@ -366,5 +398,181 @@ export class AuthService {
       .createHmac('sha256', this.refreshSecret)
       .update(rawToken)
       .digest('hex');
+  }
+
+  private hashPasswordResetOtp(userId: string, otp: string): string {
+    return crypto
+      .createHmac('sha256', this.refreshSecret)
+      .update(`${userId}:${otp}`)
+      .digest('hex');
+  }
+
+  async requestPasswordReset(
+    dto: ForgotPasswordDto,
+  ): Promise<PasswordResetResponse> {
+    const normalizedEmail = dto.email.trim().toLowerCase();
+    const genericMessage =
+      'If an active account exists for this email, a 6-digit OTP has been sent.';
+
+    const user = await this.prisma.user.findUnique({
+      where: { email: normalizedEmail },
+      select: { id: true, name: true, email: true, isActive: true },
+    });
+
+    if (!user || !user.isActive) {
+      return { message: genericMessage };
+    }
+
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    const otpHash = this.hashPasswordResetOtp(user.id, otp);
+    const expiresAt = new Date(
+      Date.now() + PASSWORD_RESET_OTP_TTL_MS,
+    ).toISOString();
+    const key = `${PASSWORD_RESET_KEY_PREFIX}${user.id}`;
+    const payload: StoredPasswordResetOtp = {
+      otpHash,
+      expiresAt,
+      attempts: 0,
+      usedAt: null,
+    };
+
+    await this.prisma.systemSetting.upsert({
+      where: { key },
+      create: {
+        key,
+        valueJson: payload as unknown as Prisma.InputJsonValue,
+        description: 'Temporary password reset OTP state',
+        updatedById: user.id,
+      },
+      update: {
+        valueJson: payload as unknown as Prisma.InputJsonValue,
+        updatedById: user.id,
+      },
+    });
+
+    if (!this.emailProvider) {
+      throw new InternalServerErrorException(
+        'Email provider is not configured for password reset OTP.',
+      );
+    }
+
+    const sendResult = await this.emailProvider.sendEmail({
+      to: user.email,
+      recipientName: user.name,
+      subject: 'APEX GLOBAL ERP — Password Reset OTP',
+      body: [
+        `Hello ${user.name || 'Admin'},`,
+        '',
+        'We received a request to reset your APEX GLOBAL Freight ERP password.',
+        `Your 6-digit OTP code is: ${otp}`,
+        '',
+        'This OTP is valid for 10 minutes. Do not share this code with anyone.',
+        'If you did not request a password reset, you can safely ignore this email.',
+      ].join('\n'),
+      idempotencyKey: `pwd-reset-${user.id}-${Date.now()}`,
+    });
+
+    if (sendResult.status === 'FAILED') {
+      throw new InternalServerErrorException(
+        sendResult.errorMessage ?? 'Failed to send password reset OTP email.',
+      );
+    }
+
+    return { message: genericMessage };
+  }
+
+  async resetPasswordWithOtp(
+    dto: ResetPasswordDto,
+  ): Promise<PasswordResetResponse> {
+    const normalizedEmail = dto.email.trim().toLowerCase();
+    const user = await this.prisma.user.findUnique({
+      where: { email: normalizedEmail },
+      select: { id: true, email: true, isActive: true },
+    });
+
+    if (!user || !user.isActive) {
+      throw new BadRequestException('Invalid or expired OTP.');
+    }
+
+    const key = `${PASSWORD_RESET_KEY_PREFIX}${user.id}`;
+    const setting = await this.prisma.systemSetting.findUnique({
+      where: { key },
+      select: { valueJson: true },
+    });
+
+    const record = setting?.valueJson as StoredPasswordResetOtp | undefined;
+    if (
+      !record ||
+      record.usedAt ||
+      !record.otpHash ||
+      !record.expiresAt ||
+      new Date(record.expiresAt).getTime() <= Date.now() ||
+      (record.attempts ?? 0) >= PASSWORD_RESET_MAX_ATTEMPTS
+    ) {
+      throw new BadRequestException('Invalid or expired OTP.');
+    }
+
+    const expectedHash = this.hashPasswordResetOtp(user.id, dto.otp.trim());
+    const matches =
+      expectedHash.length === record.otpHash.length &&
+      crypto.timingSafeEqual(
+        Buffer.from(expectedHash, 'hex'),
+        Buffer.from(record.otpHash, 'hex'),
+      );
+
+    if (!matches) {
+      const nextState: StoredPasswordResetOtp = {
+        ...record,
+        attempts: (record.attempts ?? 0) + 1,
+      };
+      await this.prisma.systemSetting.update({
+        where: { key },
+        data: {
+          valueJson: nextState as unknown as Prisma.InputJsonValue,
+        },
+      });
+      throw new BadRequestException('Invalid or expired OTP.');
+    }
+
+    const newPasswordHash = await bcrypt.hash(dto.newPassword, 12);
+    const now = new Date();
+    const usedState: StoredPasswordResetOtp = {
+      ...record,
+      usedAt: now.toISOString(),
+    };
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: user.id },
+        data: { passwordHash: newPasswordHash },
+      });
+
+      await tx.refreshToken.updateMany({
+        where: { userId: user.id, revokedAt: null },
+        data: { revokedAt: now },
+      });
+
+      await tx.systemSetting.update({
+        where: { key },
+        data: {
+          valueJson: usedState as unknown as Prisma.InputJsonValue,
+          updatedById: user.id,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          userId: user.id,
+          module: 'AUTH',
+          action: 'PASSWORD_RESET_COMPLETED',
+          description: `Password reset via email OTP for ${user.email}`,
+        },
+      });
+    });
+
+    return {
+      message:
+        'Password has been reset successfully. You can now log in with your new password.',
+    };
   }
 }
