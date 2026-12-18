@@ -1,6 +1,5 @@
 import {
   ConflictException,
-  ForbiddenException,
   Injectable,
   NotFoundException,
   UnprocessableEntityException,
@@ -537,15 +536,11 @@ export class ApBillApprovalTargetHandler implements ApprovalTargetHandler {
   }
 
   validateMakerChecker(
-    actorId: string,
-    context: ApprovalTargetContext,
-    request: ApprovalRequest,
+    _actorId: string,
+    _context: ApprovalTargetContext,
+    _request: ApprovalRequest,
   ): void {
-    if (actorId === context.createdById || actorId === request.requestedById) {
-      throw new ForbiddenException(
-        'Creator or submitter cannot approve, reject, or skip their own AP bill approval request',
-      );
-    }
+    // Creator/submitter is permitted to approve, reject, or skip AP bill approval requests.
   }
 
   buildTargetCreateFields(

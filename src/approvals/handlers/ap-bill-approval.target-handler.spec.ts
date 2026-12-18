@@ -1,6 +1,5 @@
 import {
   ConflictException,
-  ForbiddenException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import {
@@ -234,9 +233,9 @@ describe('ApBillApprovalTargetHandler (Unit)', () => {
     };
     const req = { id: requestId, requestedById: creatorId } as ApprovalRequest;
 
-    expect(() => handler.validateMakerChecker(creatorId, ctx, req)).toThrow(
-      ForbiddenException,
-    );
+    expect(() =>
+      handler.validateMakerChecker(creatorId, ctx, req),
+    ).not.toThrow();
     expect(() =>
       handler.validateMakerChecker(approverId, ctx, req),
     ).not.toThrow();
