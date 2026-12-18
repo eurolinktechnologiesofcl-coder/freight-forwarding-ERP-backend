@@ -1,17 +1,23 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Query,
 } from '@nestjs/common';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator.js';
 import type { AuthenticatedUser } from '../auth/strategies/jwt.strategy.js';
+import {
+  CreateJobBudgetLineDto,
+  UpdateJobBudgetLineDto,
+} from './dto/job-budget-line.dto.js';
 import { ListJobsQueryDto } from './dto/list-jobs-query.dto.js';
 import { ReleaseCreditHoldDto } from './dto/release-credit-hold.dto.js';
 import { JobsService } from './jobs.service.js';
@@ -51,5 +57,53 @@ export class JobsController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.jobsService.releaseCreditHold(id, dto, user.id);
+  }
+
+  @Get(':id/budget-lines')
+  @RequirePermissions('jobs.read')
+  listBudgetLines(@Param('id', ParseUUIDPipe) id: string) {
+    return this.jobsService.listBudgetLines(id);
+  }
+
+  @Post(':id/budget-lines')
+  @RequirePermissions('jobs.read')
+  addBudgetLine(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CreateJobBudgetLineDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.jobsService.addBudgetLine(id, dto, user.id);
+  }
+
+  @Patch(':id/budget-lines/:lineId')
+  @RequirePermissions('jobs.read')
+  updateBudgetLine(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('lineId', ParseUUIDPipe) lineId: string,
+    @Body() dto: UpdateJobBudgetLineDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.jobsService.updateBudgetLine(id, lineId, dto, user.id);
+  }
+
+  @Post(':id/budget-lines/:lineId/approve')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions('jobs.read')
+  approveBudgetLine(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('lineId', ParseUUIDPipe) lineId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.jobsService.approveBudgetLine(id, lineId, user.id);
+  }
+
+  @Delete(':id/budget-lines/:lineId')
+  @RequirePermissions('jobs.read')
+  deleteBudgetLine(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('lineId', ParseUUIDPipe) lineId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.jobsService.deleteBudgetLine(id, lineId, user.id);
   }
 }

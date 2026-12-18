@@ -6,6 +6,8 @@ import {
 } from '@nestjs/common';
 import {
   BookingStatus,
+  JobBudgetLineApprovalStatus,
+  JobBudgetLineSource,
   JobBudgetStatus,
   JobCreditCheckStatus,
   JobOperationalStatus,
@@ -651,6 +653,8 @@ export class BookingsService {
               budgetRevenue: new Prisma.Decimal(line.lineTotal),
               currencyId: version.currency_id,
               exchangeRateSnapshot: version.exchange_rate_snapshot,
+              source: JobBudgetLineSource.QUOTATION,
+              approvalStatus: JobBudgetLineApprovalStatus.APPROVED,
             })),
           });
         }

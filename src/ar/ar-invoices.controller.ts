@@ -82,7 +82,7 @@ export class ArInvoicesController {
     @Body() dto: CreateArInvoiceDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.arInvoicesService.createDraft(dto, user.id);
+    return this.arInvoicesService.createDraft(dto, user.id, user.roles);
   }
 
   @Post(':id/submit')

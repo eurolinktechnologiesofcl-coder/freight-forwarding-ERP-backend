@@ -7,11 +7,13 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import {
+  AccountType,
   ArAllocationStatus,
   ArInvoiceStatus,
   ArNoteType,
   ArReceiptStatus,
   JobArBillingStatus,
+  JobBudgetLineApprovalStatus,
   JournalEntryStatus,
   JournalSourceType,
   Prisma,
@@ -89,6 +91,11 @@ export class ArInvoicesService {
         customer: { select: { id: true, name: true, paymentTermsDays: true } },
         currency: { select: { id: true, code: true } },
         budgetLines: {
+          where: {
+            deletedAt: null,
+            approvalStatus: JobBudgetLineApprovalStatus.APPROVED,
+          },
+          orderBy: { createdAt: 'asc' },
           include: {
             chargeCode: {
               select: { id: true, code: true, name: true, revenueAccountId: true },
@@ -119,8 +126,14 @@ export class ArInvoicesService {
     };
   }
 
-  async createDraft(dto: CreateArInvoiceDto, actorId: string) {
+  async createDraft(
+    dto: CreateArInvoiceDto,
+    actorId: string,
+    actorRoles?: string[],
+  ) {
     return this.prisma.$transaction(async (tx) => {
+      await this.assertNotSalesInvoiceMutation(tx, actorId, actorRoles);
+
       await tx.$executeRaw`
         SELECT id
         FROM accounting_configs
@@ -163,6 +176,57 @@ export class ArInvoicesService {
         throw new BadRequestException('Exchange rate must be greater than 0');
       }
 
+      const revenueAccountIds = Array.from(
+        new Set(
+          dto.lines
+            .map((l) => l.revenueAccountId)
+            .filter((id): id is string => Boolean(id)),
+        ),
+      );
+      const revenueAccounts =
+        revenueAccountIds.length > 0
+          ? await tx.chartOfAccount.findMany({
+              where: { id: { in: revenueAccountIds } },
+              select: {
+                id: true,
+                accountCode: true,
+                accountType: true,
+                isActive: true,
+                isPosting: true,
+              },
+            })
+          : [];
+      const revenueAccountMap = new Map(revenueAccounts.map((a) => [a.id, a]));
+
+      const chargeCodeIds = Array.from(
+        new Set(
+          dto.lines
+            .map((l) => l.chargeCodeId)
+            .filter((id): id is string => Boolean(id)),
+        ),
+      );
+      const chargeCodes =
+        chargeCodeIds.length > 0
+          ? await tx.chargeCode.findMany({
+              where: { id: { in: chargeCodeIds } },
+              select: {
+                id: true,
+                code: true,
+                isActive: true,
+                revenueAccount: {
+                  select: {
+                    id: true,
+                    accountCode: true,
+                    accountType: true,
+                    isActive: true,
+                    isPosting: true,
+                  },
+                },
+              },
+            })
+          : [];
+      const chargeCodeMap = new Map(chargeCodes.map((c) => [c.id, c]));
+
       const taxTypeIds = dto.lines
         .map((l) => l.taxTypeId)
         .filter((id): id is string => Boolean(id));
@@ -191,6 +255,72 @@ export class ArInvoicesService {
 
       for (let idx = 0; idx < dto.lines.length; idx++) {
         const l = dto.lines[idx];
+        if (!l.revenueAccountId) {
+          throw new BadRequestException(
+            `Line ${idx + 1}: revenueAccountId is required`,
+          );
+        }
+        const revAccount = revenueAccountMap.get(l.revenueAccountId);
+        if (!revAccount) {
+          throw new BadRequestException(
+            `Line ${idx + 1}: revenueAccountId ${l.revenueAccountId} not found`,
+          );
+        }
+        if (!revAccount.isActive) {
+          throw new BadRequestException(
+            `Line ${idx + 1}: revenue GL account ${revAccount.accountCode} is inactive`,
+          );
+        }
+        if (!revAccount.isPosting) {
+          throw new BadRequestException(
+            `Line ${idx + 1}: revenue GL account ${revAccount.accountCode} is not postable`,
+          );
+        }
+        if (revAccount.accountType !== AccountType.REVENUE) {
+          throw new BadRequestException(
+            `Line ${idx + 1}: GL account ${revAccount.accountCode} must have account type REVENUE`,
+          );
+        }
+
+        if (l.chargeCodeId) {
+          const cc = chargeCodeMap.get(l.chargeCodeId);
+          if (!cc) {
+            throw new BadRequestException(
+              `Line ${idx + 1}: chargeCodeId ${l.chargeCodeId} not found`,
+            );
+          }
+          if (!cc.isActive) {
+            throw new BadRequestException(
+              `Line ${idx + 1}: charge code ${cc.code} is inactive`,
+            );
+          }
+          if (cc.revenueAccount) {
+            if (
+              !cc.revenueAccount.isActive ||
+              !cc.revenueAccount.isPosting ||
+              cc.revenueAccount.accountType !== AccountType.REVENUE
+            ) {
+              throw new BadRequestException(
+                `Line ${idx + 1}: charge code ${cc.code} has an invalid or inactive revenue GL mapping`,
+              );
+            }
+          }
+        }
+
+        if (l.taxTypeId) {
+          const tt = taxMap.get(l.taxTypeId);
+          if (!tt) {
+            throw new BadRequestException(
+              `Line ${idx + 1}: taxTypeId ${l.taxTypeId} not found`,
+            );
+          }
+          if (!tt.isActive) {
+            throw new BadRequestException(
+              `Line ${idx + 1}: tax type ${tt.code} is inactive`,
+            );
+          }
+        }
+
         const qty = Number(l.quantity);
         const price = Number(l.unitPrice);
         if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price < 0) {
@@ -821,5 +951,43 @@ export class ArInvoicesService {
     );
     const seq = Number(rows[0]?.count ?? 0) + 1;
     return `${likePrefix}${String(seq).padStart(6, '0')}`;
+  }
+
+  private async assertNotSalesInvoiceMutation(
+    tx: Prisma.TransactionClient,
+    actorId: string,
+    actorRoles?: string[],
+  ): Promise<void> {
+    const roleNames = new Set<string>(
+      (actorRoles ?? []).map((r) => r.trim().toLowerCase()),
+    );
+
+    if (typeof tx.user?.findUnique === 'function') {
+      const user = await tx.user.findUnique({
+        where: { id: actorId },
+        select: {
+          isActive: true,
+          userRoles: {
+            select: {
+              role: { select: { name: true } },
+            },
+          },
+        },
+      });
+      if (user && !user.isActive) {
+        throw new ForbiddenException('Access denied');
+      }
+      for (const ur of user?.userRoles ?? []) {
+        if (ur.role?.name) {
+          roleNames.add(ur.role.name.trim().toLowerCase());
+        }
+      }
+    }
+
+    if (roleNames.has('sales / customer service')) {
+      throw new ForbiddenException(
+        'Sales / Customer Service users are not permitted to create or change customer invoice amounts',
+      );
+    }
   }
 }

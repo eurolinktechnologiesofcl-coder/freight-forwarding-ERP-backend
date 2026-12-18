@@ -133,6 +133,10 @@ model User {
   createdPayrollRuns           PayrollRun[]             @relation("PayrollRunCreatedBy")
   approvedPayrollRuns          PayrollRun[]             @relation("PayrollRunApprovedBy")
   postedPayrollRuns            PayrollRun[]             @relation("PayrollRunPostedBy")
+  createdJobBudgetLines        JobBudgetLine[]          @relation("JobBudgetLineCreatedBy")
+  updatedJobBudgetLines        JobBudgetLine[]          @relation("JobBudgetLineUpdatedBy")
+  approvedJobBudgetLines       JobBudgetLine[]          @relation("JobBudgetLineApprovedBy")
+  deletedJobBudgetLines        JobBudgetLine[]          @relation("JobBudgetLineDeletedBy")
 
   @@index([isActive])
   @@map("users")
@@ -1181,6 +1185,16 @@ enum JobBudgetStatus {
   FINALIZED
 }
 
+enum JobBudgetLineSource {
+  QUOTATION
+  MANUAL
+}
+
+enum JobBudgetLineApprovalStatus {
+  DRAFT
+  APPROVED
+}
+
 enum JobCreditCheckStatus {
   PENDING
   CLEARED
@@ -1895,20 +1909,34 @@ model Job {
 }
 
 model JobBudgetLine {
-  id                   String   @id @default(uuid()) @db.Uuid
-  jobId                String   @map("job_id") @db.Uuid
-  chargeCodeId         String   @map("charge_code_id") @db.Uuid
-  budgetCost           Decimal  @map("budget_cost") @db.Decimal(18, 4)
-  budgetRevenue        Decimal  @map("budget_revenue") @db.Decimal(18, 4)
-  currencyId           String   @map("currency_id") @db.Uuid
-  exchangeRateSnapshot Decimal  @map("exchange_rate_snapshot") @db.Decimal(18, 6)
-  createdAt            DateTime @default(now()) @map("created_at")
+  id                   String                      @id @default(uuid()) @db.Uuid
+  jobId                String                      @map("job_id") @db.Uuid
+  chargeCodeId         String                      @map("charge_code_id") @db.Uuid
+  budgetCost           Decimal                     @map("budget_cost") @db.Decimal(18, 4)
+  budgetRevenue        Decimal                     @map("budget_revenue") @db.Decimal(18, 4)
+  currencyId           String                      @map("currency_id") @db.Uuid
+  exchangeRateSnapshot Decimal                     @map("exchange_rate_snapshot") @db.Decimal(18, 6)
+  source               JobBudgetLineSource         @default(QUOTATION) @map("source")
+  approvalStatus       JobBudgetLineApprovalStatus @default(APPROVED) @map("approval_status")
+  createdById          String?                     @map("created_by_id") @db.Uuid
+  updatedById          String?                     @map("updated_by_id") @db.Uuid
+  approvedById         String?                     @map("approved_by_id") @db.Uuid
+  approvedAt           DateTime?                   @map("approved_at")
+  deletedById          String?                     @map("deleted_by_id") @db.Uuid
+  deletedAt            DateTime?                   @map("deleted_at")
+  createdAt            DateTime                    @default(now()) @map("created_at")
+  updatedAt            DateTime                    @default(now()) @updatedAt @map("updated_at")
 
   job        Job        @relation(fields: [jobId], references: [id], onDelete: Restrict)
   chargeCode ChargeCode @relation(fields: [chargeCodeId], references: [id], onDelete: Restrict)
   currency   Currency   @relation(fields: [currencyId], references: [id], onDelete: Restrict)
+  createdBy  User?      @relation("JobBudgetLineCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedBy  User?      @relation("JobBudgetLineUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  approvedBy User?      @relation("JobBudgetLineApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  deletedBy  User?      @relation("JobBudgetLineDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)
 
   @@index([jobId])
+  @@index([jobId, deletedAt])
   @@map("job_budget_lines")
 }
 
