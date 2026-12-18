@@ -1657,12 +1657,7 @@ export class ApBillsService {
       );
     }
 
-    const trimmedReason = params.fxOverrideReason?.trim() ?? '';
-    if (!trimmedReason) {
-      throw new UnprocessableEntityException(
-        'fxOverrideReason is required when overriding the FX rate',
-      );
-    }
+    const trimmedReason = params.fxOverrideReason?.trim() || null;
 
     return {
       txDecimalPlaces: txCur.decimal_places,

@@ -936,8 +936,8 @@ describe('ApBillsService (Unit)', () => {
       ).rejects.toThrow(ForbiddenException);
     });
 
-    it('rejects FX override when fxOverrideReason is missing even with ap_bills.override_fx', async () => {
-      const { tx } = makeFxTx({ hasOverridePerm: true });
+    it('allows FX override without fxOverrideReason when user has ap_bills.override_fx', async () => {
+      const { tx, createMock } = makeFxTx({ hasOverridePerm: true });
       const findRate = vi.fn().mockResolvedValue({
         id: 'rate-1',
         rate: new Prisma.Decimal('0.003600'),
@@ -945,26 +945,28 @@ describe('ApBillsService (Unit)', () => {
         effectiveTo: null,
       });
 
-      await expect(
-        makeFxService(tx, findRate).createDraft(
-          {
-            vendorId,
-            vendorInvoiceNumber: 'VINV-NOREASON',
-            invoiceDate: '2026-12-09',
-            currencyId: inrId,
-            exchangeRate: '0.004000',
-            lines: [
-              {
-                expenseAccountId,
-                description: 'Origin handling',
-                quantity: '1',
-                unitPrice: '10000',
-              },
-            ],
-          },
-          actorId,
-        ),
-      ).rejects.toThrow(UnprocessableEntityException);
+      await makeFxService(tx, findRate).createDraft(
+        {
+          vendorId,
+          vendorInvoiceNumber: 'VINV-NOREASON',
+          invoiceDate: '2026-12-09',
+          currencyId: inrId,
+          exchangeRate: '0.004000',
+          lines: [
+            {
+              expenseAccountId,
+              description: 'Origin handling',
+              quantity: '1',
+              unitPrice: '10000',
+            },
+          ],
+        },
+        actorId,
+      );
+
+      const createdData = createMock.mock.calls[0][0].data;
+      expect(createdData.fxRateSource).toBe('MANUAL_OVERRIDE');
+      expect(createdData.fxOverrideReason).toBeNull();
     });
 
     it('allows authorized Finance user to override with reason and writes AP_BILL_FX_OVERRIDDEN audit log', async () => {
