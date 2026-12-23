@@ -707,4 +707,167 @@ describe('BookingsService (unit)', () => {
       inactiveCustService.confirmBooking(bookingId, actorId),
     ).rejects.toThrow(UnprocessableEntityException);
   });
+
+  describe('confirmBooking quotationCarrierCharges snapshot', () => {
+    function makeConfirmResponses(overrides?: {
+      courierCharges?: Prisma.Decimal | string | null;
+      versionTotalAmount?: Prisma.Decimal | string | null;
+      exchangeRateSnapshot?: Prisma.Decimal;
+    }) {
+      return [
+        [{ id: bookingId, quotation_id: quotationId }],
+        [
+          {
+            id: quotationId,
+            quotation_no: 'QTN-2026-0001',
+            enquiry_id: enquiryId,
+            customer_id: customerId,
+            approved_version_id: versionId,
+            status: QuotationStatus.APPROVED,
+            courier_charges: overrides?.courierCharges ?? null,
+          },
+        ],
+        [{ quotation_version_id: versionId }],
+        [
+          {
+            id: versionId,
+            quotation_id: quotationId,
+            version_no: 1,
+            costing_version_id: null,
+            currency_id: currencyId,
+            exchange_rate_snapshot:
+              overrides?.exchangeRateSnapshot ?? new Prisma.Decimal('0.332223'),
+            total_amount: overrides?.versionTotalAmount ?? null,
+            status: QuotationVersionStatus.APPROVED,
+            is_locked: true,
+          },
+        ],
+        [
+          {
+            id: bookingId,
+            booking_no: 'BKG-000199',
+            quotation_version_id: versionId,
+            customer_id: customerId,
+            branch_id: null,
+            mode: TransportMode.SEA,
+            origin_port_id: originPortId,
+            destination_port_id: destinationPortId,
+            incoterm_id: incotermId,
+            status: BookingStatus.PENDING_CONFIRMATION,
+          },
+        ],
+        [], // no existing job
+        [{ id: customerId, is_active: true }],
+        [{ id: currencyId, is_active: true }],
+        [{ id: originPortId, is_active: true }],
+        [{ id: destinationPortId, is_active: true }],
+        [{ seq: 1n }],
+      ];
+    }
+
+    it('stores QuotationVersion.total_amount (INR 2,000) in quotationCarrierCharges for header-only approved quotation without creating JobBudgetLine', async () => {
+      const { service, tx } = makeService(
+        makeConfirmResponses({
+          courierCharges: new Prisma.Decimal('2000'),
+          versionTotalAmount: new Prisma.Decimal('2000'),
+        }),
+      );
+      const txAny = tx as Record<string, unknown>;
+      txAny.quotationLine = { findMany: vi.fn().mockResolvedValue([]) };
+      txAny.jobBudgetLine = { createMany: vi.fn() };
+
+      const result = await service.confirmBooking(bookingId, actorId);
+
+      expect(result.status).toBe(BookingStatus.CONFIRMED);
+      expect(tx.job.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          currencyId,
+          exchangeRateSnapshot: new Prisma.Decimal('0.332223'),
+          quotationCarrierCharges: new Prisma.Decimal('2000'),
+        }),
+      });
+      expect(
+        (txAny.jobBudgetLine as { createMany: ReturnType<typeof vi.fn> })
+          .createMany,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('sets quotationCarrierCharges to null when approved quotation has itemized quotation lines', async () => {
+      const { service, tx } = makeService(
+        makeConfirmResponses({
+          courierCharges: new Prisma.Decimal('2000'),
+          versionTotalAmount: new Prisma.Decimal('1500'),
+        }),
+      );
+      const chargeCodeId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+      const txAny = tx as Record<string, unknown>;
+      txAny.quotationLine = {
+        findMany: vi.fn().mockResolvedValue([
+          { chargeCodeId, lineTotal: new Prisma.Decimal('1500') },
+        ]),
+      };
+      txAny.jobBudgetLine = { createMany: vi.fn().mockResolvedValue({ count: 1 }) };
+
+      await service.confirmBooking(bookingId, actorId);
+
+      expect(tx.job.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          quotationCarrierCharges: null,
+          budgetRevenueTotal: new Prisma.Decimal('1500'),
+        }),
+      });
+      expect(
+        (txAny.jobBudgetLine as { createMany: ReturnType<typeof vi.fn> })
+          .createMany,
+      ).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses locked approved version total_amount instead of mutable quotation.courier_charges header', async () => {
+      const { service, tx } = makeService(
+        makeConfirmResponses({
+          courierCharges: new Prisma.Decimal('3500'),
+          versionTotalAmount: new Prisma.Decimal('2000'),
+        }),
+      );
+      const txAny = tx as Record<string, unknown>;
+      txAny.quotationLine = { findMany: vi.fn().mockResolvedValue([]) };
+      txAny.jobBudgetLine = { createMany: vi.fn() };
+
+      await service.confirmBooking(bookingId, actorId);
+
+      expect(tx.job.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          quotationCarrierCharges: new Prisma.Decimal('2000'),
+        }),
+      });
+      expect(
+        (txAny.jobBudgetLine as { createMany: ReturnType<typeof vi.fn> })
+          .createMany,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('keeps quotationCarrierCharges null when approved version total_amount is null', async () => {
+      const { service, tx } = makeService(
+        makeConfirmResponses({
+          courierCharges: null,
+          versionTotalAmount: null,
+        }),
+      );
+      const txAny = tx as Record<string, unknown>;
+      txAny.quotationLine = { findMany: vi.fn().mockResolvedValue([]) };
+      txAny.jobBudgetLine = { createMany: vi.fn() };
+
+      await service.confirmBooking(bookingId, actorId);
+
+      expect(tx.job.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          quotationCarrierCharges: null,
+        }),
+      });
+      expect(
+        (txAny.jobBudgetLine as { createMany: ReturnType<typeof vi.fn> })
+          .createMany,
+      ).not.toHaveBeenCalled();
+    });
+  });
 });

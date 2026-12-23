@@ -2,8 +2,11 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Inject,
   Injectable,
+  Logger,
   NotFoundException,
+  Optional,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import {
@@ -20,6 +23,12 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
 import { lockAndValidateOpenPeriodByDate } from '../accounting-periods/period-lock.util.js';
+import {
+  EMAIL_PROVIDER,
+  type EmailProvider,
+} from '../notifications/email-provider.interface.js';
+import { isValidEmailAddress } from '../notifications/template-renderer.js';
+import { buildCustomerInvoicePdf } from './customer-invoice-pdf.util.js';
 import type {
   CreateArInvoiceDto,
   CreateArNoteDto,
@@ -28,7 +37,12 @@ import type {
 
 @Injectable()
 export class ArInvoicesService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly logger = new Logger(ArInvoicesService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(EMAIL_PROVIDER) private readonly emailProvider?: EmailProvider,
+  ) {}
 
   async listInvoices(customerId?: string, status?: ArInvoiceStatus) {
     return this.prisma.arInvoice.findMany({
@@ -94,6 +108,7 @@ export class ArInvoicesService {
           where: {
             deletedAt: null,
             approvalStatus: JobBudgetLineApprovalStatus.APPROVED,
+            budgetRevenue: { gt: new Prisma.Decimal(0) },
           },
           orderBy: { createdAt: 'asc' },
           include: {
@@ -115,6 +130,16 @@ export class ArInvoicesService {
       paymentTermsDays: job.customer.paymentTermsDays ?? 30,
       currencyId: job.currencyId,
       currencyCode: job.currency.code,
+      exchangeRateSnapshot:
+        job.exchangeRateSnapshot !== null &&
+        job.exchangeRateSnapshot !== undefined
+          ? job.exchangeRateSnapshot.toString()
+          : null,
+      quotationCarrierCharges:
+        job.quotationCarrierCharges !== null &&
+        job.quotationCarrierCharges !== undefined
+          ? job.quotationCarrierCharges.toString()
+          : null,
       charges: job.budgetLines.map((bl) => ({
         chargeCodeId: bl.chargeCodeId,
         chargeCode: bl.chargeCode.code,
@@ -171,9 +196,54 @@ export class ArInvoicesService {
         }
       }
 
-      const exchangeRate = Number(dto.exchangeRate ?? '1');
-      if (!Number.isFinite(exchangeRate) || exchangeRate <= 0) {
-        throw new BadRequestException('Exchange rate must be greater than 0');
+      let txDecimalPlaces = 2;
+      let baseDecimalPlaces = 3;
+      if (typeof tx.currency?.findMany === 'function') {
+        const currencyRows = await tx.currency.findMany({
+          where: { id: { in: [dto.currencyId, config.baseCurrencyId] } },
+          select: { id: true, code: true, decimalPlaces: true, isActive: true },
+        });
+        const currMap = new Map(currencyRows.map((c) => [c.id, c]));
+        const txCurr = currMap.get(dto.currencyId);
+        const baseCurr = currMap.get(config.baseCurrencyId);
+        if (txCurr && !txCurr.isActive) {
+          throw new BadRequestException(`Currency ${txCurr.code} is inactive`);
+        }
+        if (txCurr) txDecimalPlaces = txCurr.decimalPlaces;
+        if (baseCurr) baseDecimalPlaces = baseCurr.decimalPlaces;
+      }
+
+      const isBaseCurrency = dto.currencyId === config.baseCurrencyId;
+      let exchangeRateDec: Prisma.Decimal;
+      if (isBaseCurrency) {
+        if (dto.exchangeRate !== undefined && dto.exchangeRate.trim() !== '') {
+          let parsedBaseRate: Prisma.Decimal;
+          try {
+            parsedBaseRate = new Prisma.Decimal(dto.exchangeRate);
+          } catch {
+            throw new BadRequestException('Invalid exchange rate format');
+          }
+          if (!parsedBaseRate.eq(1)) {
+            throw new BadRequestException(
+              'Base-currency AR invoice must have exchangeRate = 1',
+            );
+          }
+        }
+        exchangeRateDec = new Prisma.Decimal(1);
+      } else {
+        if (dto.exchangeRate === undefined || dto.exchangeRate.trim() === '') {
+          throw new BadRequestException(
+            'Exchange rate is required for foreign-currency AR invoices',
+          );
+        }
+        try {
+          exchangeRateDec = new Prisma.Decimal(dto.exchangeRate);
+        } catch {
+          throw new BadRequestException('Invalid exchange rate format');
+        }
+        if (!exchangeRateDec.isFinite() || exchangeRateDec.lte(0)) {
+          throw new BadRequestException('Exchange rate must be greater than 0');
+        }
       }
 
       const revenueAccountIds = Array.from(
@@ -236,8 +306,8 @@ export class ArInvoicesService {
           : [];
       const taxMap = new Map(taxTypes.map((t) => [t.id, t]));
 
-      let subtotal = 0;
-      let totalTax = 0;
+      let subtotalDec = new Prisma.Decimal(0);
+      let totalTaxDec = new Prisma.Decimal(0);
       const preparedLines: Array<{
         lineNumber: number;
         chargeCodeId: string | null;
@@ -321,24 +391,38 @@ export class ArInvoicesService {
           }
         }
 
-        const qty = Number(l.quantity);
-        const price = Number(l.unitPrice);
-        if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price < 0) {
-          throw new BadRequestException(`Invalid quantity or unit price on line ${idx + 1}`);
+        const qtyDec = new Prisma.Decimal(l.quantity);
+        const priceDec = new Prisma.Decimal(l.unitPrice);
+        if (
+          !qtyDec.isFinite() ||
+          qtyDec.lte(0) ||
+          !priceDec.isFinite() ||
+          priceDec.lt(0)
+        ) {
+          throw new BadRequestException(
+            `Invalid quantity or unit price on line ${idx + 1}`,
+          );
         }
-        const lineSub = Number((qty * price).toFixed(6));
+        const lineSubDec = qtyDec
+          .mul(priceDec)
+          .toDecimalPlaces(txDecimalPlaces, Prisma.Decimal.ROUND_HALF_UP);
         const taxType = l.taxTypeId ? taxMap.get(l.taxTypeId) : null;
-        const pct = taxType ? Number(taxType.percentage) : 0;
-        const lineTax = Number(((lineSub * pct) / 100).toFixed(6));
+        const pctDec = taxType
+          ? new Prisma.Decimal(taxType.percentage)
+          : new Prisma.Decimal(0);
+        const lineTaxDec = lineSubDec
+          .mul(pctDec)
+          .div(100)
+          .toDecimalPlaces(txDecimalPlaces, Prisma.Decimal.ROUND_HALF_UP);
         const taxAccId = l.taxAccountId ?? taxType?.ledgerAccountId ?? null;
-        if (lineTax > 0 && !taxAccId) {
+        if (lineTaxDec.gt(0) && !taxAccId) {
           throw new BadRequestException(
             `Line ${idx + 1}: taxAccountId is required when taxAmount > 0`,
           );
         }
-        const lineTot = Number((lineSub + lineTax).toFixed(6));
-        subtotal += lineSub;
-        totalTax += lineTax;
+        const lineTotDec = lineSubDec.add(lineTaxDec);
+        subtotalDec = subtotalDec.add(lineSubDec);
+        totalTaxDec = totalTaxDec.add(lineTaxDec);
 
         preparedLines.push({
           lineNumber: idx + 1,
@@ -346,17 +430,26 @@ export class ArInvoicesService {
           revenueAccountId: l.revenueAccountId,
           jobId: l.jobId ?? dto.jobId ?? null,
           description: l.description,
-          quantity: new Prisma.Decimal(qty),
-          unitPrice: new Prisma.Decimal(price),
+          quantity: qtyDec,
+          unitPrice: priceDec,
           taxTypeId: l.taxTypeId ?? null,
           taxAccountId: taxAccId,
-          lineSubtotal: new Prisma.Decimal(lineSub),
-          taxAmount: new Prisma.Decimal(lineTax),
-          lineTotal: new Prisma.Decimal(lineTot),
+          lineSubtotal: lineSubDec,
+          taxAmount: lineTaxDec,
+          lineTotal: lineTotDec,
         });
       }
 
-      const totalAmount = Number((subtotal + totalTax).toFixed(6));
+      const totalAmountDec = subtotalDec.add(totalTaxDec);
+      const subtotalBaseDec = subtotalDec
+        .mul(exchangeRateDec)
+        .toDecimalPlaces(baseDecimalPlaces, Prisma.Decimal.ROUND_HALF_UP);
+      const taxBaseDec = totalTaxDec
+        .mul(exchangeRateDec)
+        .toDecimalPlaces(baseDecimalPlaces, Prisma.Decimal.ROUND_HALF_UP);
+      const totalBaseDec = totalAmountDec
+        .mul(exchangeRateDec)
+        .toDecimalPlaces(baseDecimalPlaces, Prisma.Decimal.ROUND_HALF_UP);
       const invDate = new Date(dto.invoiceDate);
       const termsDays = dto.paymentTermsDays ?? customer.paymentTermsDays ?? 30;
       const dueDate = dto.dueDate
@@ -369,16 +462,16 @@ export class ArInvoicesService {
           customerId: dto.customerId,
           currencyId: dto.currencyId,
           baseCurrencyId: config.baseCurrencyId,
-          exchangeRate: new Prisma.Decimal(exchangeRate),
+          exchangeRate: exchangeRateDec,
           invoiceDate: invDate,
           dueDate,
           paymentTermsDays: termsDays,
-          subtotalAmount: new Prisma.Decimal(subtotal),
-          taxAmount: new Prisma.Decimal(totalTax),
-          totalAmount: new Prisma.Decimal(totalAmount),
-          subtotalBase: new Prisma.Decimal((subtotal * exchangeRate).toFixed(6)),
-          taxBase: new Prisma.Decimal((totalTax * exchangeRate).toFixed(6)),
-          totalBase: new Prisma.Decimal((totalAmount * exchangeRate).toFixed(6)),
+          subtotalAmount: subtotalDec,
+          taxAmount: totalTaxDec,
+          totalAmount: totalAmountDec,
+          subtotalBase: subtotalBaseDec,
+          taxBase: taxBaseDec,
+          totalBase: totalBaseDec,
           status: ArInvoiceStatus.DRAFT,
           notes: dto.notes ?? null,
           createdById: actorId,
@@ -397,7 +490,7 @@ export class ArInvoicesService {
           userId: actorId,
           module: 'AR_INVOICES',
           action: 'AR_INVOICE_CREATED',
-          description: `Created draft AR invoice ${created.id} for ${customer.name} (${totalAmount})`,
+          description: `Created draft AR invoice ${created.id} for ${customer.name} (${totalAmountDec.toFixed(txDecimalPlaces)})`,
         },
       });
 
@@ -451,11 +544,6 @@ export class ArInvoicesService {
       }
       if (inv.status !== ArInvoiceStatus.PENDING_APPROVAL) {
         throw new ConflictException(`Only PENDING_APPROVAL invoices can be approved`);
-      }
-      if (inv.createdById === actorId || inv.submittedById === actorId) {
-        throw new ForbiddenException(
-          'Creator or submitter cannot approve their own AR invoice',
-        );
       }
 
       const updated = await tx.arInvoice.update({
@@ -556,7 +644,16 @@ export class ArInvoicesService {
         'No open accounting period found for invoice date',
       );
 
-      const rate = Number(inv.exchangeRate);
+      const rateDec = new Prisma.Decimal(inv.exchangeRate);
+      let baseDecimalPlaces = 3;
+      if (typeof tx.currency?.findUnique === 'function') {
+        const baseCurr = await tx.currency.findUnique({
+          where: { id: inv.baseCurrencyId },
+          select: { decimalPlaces: true },
+        });
+        if (baseCurr) baseDecimalPlaces = baseCurr.decimalPlaces;
+      }
+
       const journalLines: Array<{
         lineNumber: number;
         accountId: string;
@@ -582,9 +679,14 @@ export class ArInvoicesService {
       ];
 
       let lineNo = 2;
+      let sumCreditBase = new Prisma.Decimal(0);
       for (const l of inv.lines) {
-        const sub = Number(l.lineSubtotal);
-        if (sub > 0) {
+        const subDec = new Prisma.Decimal(l.lineSubtotal);
+        if (subDec.gt(0)) {
+          const lineCreditBase = subDec
+            .mul(rateDec)
+            .toDecimalPlaces(baseDecimalPlaces, Prisma.Decimal.ROUND_HALF_UP);
+          sumCreditBase = sumCreditBase.add(lineCreditBase);
           journalLines.push({
             lineNumber: lineNo++,
             accountId: l.revenueAccountId,
@@ -594,11 +696,15 @@ export class ArInvoicesService {
             debitAmount: new Prisma.Decimal(0),
             creditAmount: l.lineSubtotal,
             debitBase: new Prisma.Decimal(0),
-            creditBase: new Prisma.Decimal((sub * rate).toFixed(6)),
+            creditBase: lineCreditBase,
           });
         }
-        const tax = Number(l.taxAmount);
-        if (tax > 0 && l.taxAccountId) {
+        const taxDec = new Prisma.Decimal(l.taxAmount);
+        if (taxDec.gt(0) && l.taxAccountId) {
+          const taxCreditBase = taxDec
+            .mul(rateDec)
+            .toDecimalPlaces(baseDecimalPlaces, Prisma.Decimal.ROUND_HALF_UP);
+          sumCreditBase = sumCreditBase.add(taxCreditBase);
           journalLines.push({
             lineNumber: lineNo++,
             accountId: l.taxAccountId,
@@ -608,9 +714,16 @@ export class ArInvoicesService {
             debitAmount: new Prisma.Decimal(0),
             creditAmount: l.taxAmount,
             debitBase: new Prisma.Decimal(0),
-            creditBase: new Prisma.Decimal((tax * rate).toFixed(6)),
+            creditBase: taxCreditBase,
           });
         }
+      }
+
+      const invTotalBaseDec = new Prisma.Decimal(inv.totalBase);
+      const roundingDelta = invTotalBaseDec.sub(sumCreditBase);
+      if (!roundingDelta.eq(0) && journalLines.length > 1) {
+        const lastCreditLine = journalLines[journalLines.length - 1];
+        lastCreditLine.creditBase = lastCreditLine.creditBase.add(roundingDelta);
       }
 
       const entryNumber = await this.generateSequenceNumber(
@@ -683,8 +796,79 @@ export class ArInvoicesService {
   }
 
   async sendInvoice(id: string, actorId: string) {
-    return this.prisma.$transaction(async (tx) => {
-      const inv = await tx.arInvoice.findUnique({ where: { id } });
+    const txResult = await this.prisma.$transaction(async (tx) => {
+      const inv = await tx.arInvoice.findUnique({
+        where: { id },
+        include: {
+          customer: {
+            select: {
+              id: true,
+              code: true,
+              name: true,
+              contactPerson: true,
+              email: true,
+              phone: true,
+              billingAddress: true,
+            },
+          },
+          currency: { select: { id: true, code: true } },
+          createdBy: { select: { name: true } },
+          lines: {
+            orderBy: { lineNumber: 'asc' },
+            include: { chargeCode: { select: { code: true, name: true } } },
+          },
+          allocations: {
+            where: {
+              status: ArAllocationStatus.ACTIVE,
+              receipt: { status: ArReceiptStatus.POSTED },
+            },
+            select: { allocatedAmount: true },
+          },
+          job: {
+            select: {
+              jobNo: true,
+              mode: true,
+              originPort: { select: { code: true, name: true } },
+              destinationPort: { select: { code: true, name: true } },
+              carrierBookings: {
+                orderBy: { createdAt: 'desc' },
+                take: 1,
+                select: { carrierBookingRef: true },
+              },
+              additionalCosts: {
+                where: { vendorId: { not: null } },
+                orderBy: { createdAt: 'asc' },
+                take: 1,
+                select: { vendor: { select: { name: true } } },
+              },
+              transports: {
+                where: { vendorId: { not: null } },
+                orderBy: { createdAt: 'asc' },
+                take: 1,
+                select: { vendor: { select: { name: true } } },
+              },
+              booking: {
+                select: {
+                  quotationVersion: {
+                    select: {
+                      quotation: {
+                        select: {
+                          enquiry: {
+                            select: {
+                              weight: true,
+                              packageCount: true,
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
       if (!inv) {
         throw new NotFoundException(`AR invoice ${id} not found`);
       }
@@ -706,8 +890,110 @@ export class ArInvoicesService {
         },
       });
 
-      return updated;
+      return { updated, inv };
     });
+
+    const { updated, inv } = txResult;
+    const recipientEmail = inv.customer?.email?.trim() ?? '';
+    if (this.emailProvider && isValidEmailAddress(recipientEmail)) {
+      try {
+        const currencyCode = inv.currency?.code ?? 'USD';
+        const totalNum = Number(inv.totalAmount ?? 0);
+        const advanceNum = (inv.allocations ?? []).reduce(
+          (s, a) => s + Number(a.allocatedAmount ?? 0),
+          0,
+        );
+        const remainingNum = Math.max(0, totalNum - advanceNum);
+        const enquiry = inv.job?.booking?.quotationVersion?.quotation?.enquiry;
+        const originLabel = inv.job?.originPort
+          ? `${inv.job.originPort.code} - ${inv.job.originPort.name}`
+          : '-';
+        const destLabel = inv.job?.destinationPort
+          ? `${inv.job.destinationPort.code} - ${inv.job.destinationPort.name}`
+          : '-';
+
+        const pdfBuffer = buildCustomerInvoicePdf({
+          invoiceNumber: inv.invoiceNumber ?? id,
+          invoiceDate: inv.invoiceDate.toISOString().slice(0, 10),
+          dueDate: inv.dueDate ? inv.dueDate.toISOString().slice(0, 10) : '',
+          currencyCode,
+          customerName: inv.customer?.name ?? 'Customer',
+          customerAccountNo: inv.customer?.code ?? '',
+          customerAddress: inv.customer?.billingAddress ?? '',
+          contactPerson: inv.customer?.contactPerson ?? inv.customer?.name ?? '',
+          customerEmail: recipientEmail,
+          customerPhone: inv.customer?.phone ?? '',
+          jobNo: inv.job?.jobNo ?? '-',
+          carrierRefNo: inv.job?.carrierBookings?.[0]?.carrierBookingRef ?? '-',
+          shipperName:
+            inv.job?.additionalCosts?.[0]?.vendor?.name ??
+            inv.job?.transports?.[0]?.vendor?.name ??
+            '-',
+          consigneeName: inv.customer?.name ?? '',
+          originPort: originLabel,
+          destinationPort: destLabel,
+          mode: inv.job?.mode ?? '-',
+          chargeableWeight: enquiry?.weight ? `${Number(enquiry.weight)} KG` : '-',
+          packageCount: enquiry?.packageCount != null ? String(enquiry.packageCount) : '-',
+          packageType: '-',
+          executive: inv.createdBy?.name ?? '-',
+          preparedBy: inv.createdBy?.name ?? '-',
+          subtotal: Number(inv.subtotalAmount ?? 0).toFixed(2),
+          taxTotal: Number(inv.taxAmount ?? 0).toFixed(2),
+          grandTotal: totalNum.toFixed(2),
+          advanceAmount: advanceNum > 0 ? advanceNum.toFixed(2) : '',
+          remainingBalance: remainingNum.toFixed(2),
+          lines: (inv.lines ?? []).map((l) => ({
+            lineNumber: l.lineNumber,
+            chargeCode: l.chargeCode?.code ?? '',
+            description: l.description || l.chargeCode?.name || '',
+            quantity: Number(l.quantity ?? 1).toString(),
+            unitPrice: Number(l.unitPrice ?? 0).toFixed(2),
+            taxAmount: Number(l.taxAmount ?? 0).toFixed(2),
+            lineTotal: Number(l.lineTotal ?? 0).toFixed(2),
+          })),
+        });
+
+        const invoiceNo = inv.invoiceNumber ?? id;
+        const recipientName = inv.customer?.contactPerson ?? inv.customer?.name ?? 'Customer';
+        const res = await this.emailProvider.sendEmail({
+          to: recipientEmail,
+          recipientName,
+          subject: `Customer Invoice ${invoiceNo} - ${inv.customer?.name ?? 'Apex Global Logistics'}`,
+          body: [
+            `Dear ${recipientName},`,
+            '',
+            `Please find attached our invoice ${invoiceNo}${inv.job?.jobNo ? ` for Job ${inv.job.jobNo}` : ''}.`,
+            '',
+            `Total Amount: ${currencyCode} ${totalNum.toFixed(2)}`,
+            ...(inv.dueDate ? [`Due Date: ${inv.dueDate.toISOString().slice(0, 10)}`] : []),
+            '',
+            'Please let us know if you have any questions.',
+          ].join('\n'),
+          idempotencyKey: `ar-invoice-send-${updated.id}`,
+          attachments: [
+            {
+              filename: `${invoiceNo}.pdf`,
+              contentType: 'application/pdf',
+              content: pdfBuffer,
+            },
+          ],
+        });
+
+        if (res.status === 'FAILED') {
+          this.logger.warn(
+            `Invoice ${invoiceNo} marked SENT, but email delivery failed: ${res.errorMessage ?? 'unknown error'}`,
+          );
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.logger.warn(
+          `Invoice ${inv.invoiceNumber ?? id} marked SENT, but email/PDF dispatch failed: ${msg}`,
+        );
+      }
+    }
+
+    return updated;
   }
 
   async listNotes(customerId?: string) {

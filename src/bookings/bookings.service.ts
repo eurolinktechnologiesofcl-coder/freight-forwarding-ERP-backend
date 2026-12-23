@@ -593,6 +593,12 @@ export class BookingsService {
             : [];
 
         const hasBudgetLines = quotationLines.length > 0;
+        const quotationCarrierCharges =
+          !hasBudgetLines &&
+          version.total_amount !== null &&
+          version.total_amount !== undefined
+            ? new Prisma.Decimal(version.total_amount)
+            : null;
         const fallbackRevenueRaw =
           quotation.courier_charges ?? version.total_amount ?? null;
         const hasFallbackRevenue =
@@ -633,6 +639,7 @@ export class BookingsService {
             destinationPortId: booking.destination_port_id,
             currencyId: version.currency_id,
             exchangeRateSnapshot: version.exchange_rate_snapshot,
+            quotationCarrierCharges,
             budgetRevenueTotal,
             budgetCostTotal,
             budgetStatus,
