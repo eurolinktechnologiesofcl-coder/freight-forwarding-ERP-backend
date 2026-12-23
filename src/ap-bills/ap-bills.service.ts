@@ -142,6 +142,14 @@ const AP_BILL_INCLUDE = {
       },
     },
   },
+  allocations: {
+    select: {
+      id: true,
+      paymentId: true,
+      allocatedAmount: true,
+      status: true,
+    },
+  },
 } satisfies Prisma.ApBillInclude;
 
 @Injectable()
@@ -733,9 +741,13 @@ export class ApBillsService {
         );
 
         const now = new Date();
+        const postedBillNumber =
+          bill.bill_number ??
+          `APB-${effectivePostingDate.toISOString().slice(0, 7).replace('-', '')}-${bill.id.slice(0, 6).toUpperCase()}`;
         const postedBill = await tx.apBill.update({
           where: { id: bill.id },
           data: {
+            billNumber: postedBillNumber,
             status: ApBillStatus.POSTED,
             journalEntryId: postedJournal.id,
             postingDate: effectivePostingDate,
@@ -949,7 +961,16 @@ export class ApBillsService {
         include: {
           vendor: { select: { id: true, code: true, name: true } },
           currency: { select: { id: true, code: true, decimalPlaces: true } },
+          baseCurrency: { select: { id: true, code: true, decimalPlaces: true } },
           job: { select: { id: true, jobNo: true } },
+          allocations: {
+            select: {
+              id: true,
+              paymentId: true,
+              allocatedAmount: true,
+              status: true,
+            },
+          },
           _count: { select: { lines: true } },
         },
       }),
