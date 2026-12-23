@@ -178,6 +178,11 @@ const PERMISSIONS: PermissionSeed[] = [
   { name: 'jobs.cancel', description: 'Cancel active freight forwarding jobs' },
   { name: 'jobs.close', description: 'Close completed freight forwarding jobs' },
   { name: 'jobs.reopen', description: 'Reopen closed freight forwarding jobs' },
+  { name: 'job_budget.read', description: 'View job budget and planned vendor cost lines' },
+  { name: 'job_budget.create', description: 'Create job budget and planned vendor cost lines' },
+  { name: 'job_budget.update', description: 'Update job budget and planned vendor cost lines' },
+  { name: 'job_budget.delete', description: 'Delete unallocated job budget lines' },
+  { name: 'job_budget.approve', description: 'Approve job budget and planned vendor cost lines' },
   { name: 'pickups.create', description: 'Schedule cargo pickups' },
   { name: 'pickups.read', description: 'View cargo pickup schedules' },
   { name: 'pickups.update', description: 'Update cargo pickup status and details' },
@@ -689,6 +694,11 @@ const ROLE_PERMISSION_MATRIX: Record<string, string[]> = {
     'collections.read',
     'job_costing.read',
     'job_costing.finalize',
+    'job_budget.read',
+    'job_budget.create',
+    'job_budget.update',
+    'job_budget.delete',
+    'job_budget.approve',
     'accruals.create',
     'accruals.read',
     'accruals.reverse',
@@ -738,6 +748,11 @@ const ROLE_PERMISSION_MATRIX: Record<string, string[]> = {
     'collections.read',
     'job_costing.read',
     'job_costing.update',
+    'job_budget.read',
+    'job_budget.create',
+    'job_budget.update',
+    'job_budget.delete',
+    'job_budget.approve',
     'accruals.create',
     'accruals.read',
     'ledger.read',
@@ -873,6 +888,90 @@ async function seed(): Promise<void> {
   console.log(
     `RBAC seed complete: ${ROLES.length} roles upserted (total in DB: ${roleCount}), ${PERMISSIONS.length} permissions upserted (total in DB: ${permissionCount}), total role_permissions in DB: ${rolePermissionCount}.`,
   );
+
+  const DEFAULT_MILESTONE_TYPES = [
+    {
+      code: 'GATE_IN',
+      name: 'Gate-In',
+      defaultSequence: 10,
+      allowMultiple: false,
+      isMandatoryForClosure: false,
+      notifyCustomerByDefault: true,
+    },
+    {
+      code: 'LOADED',
+      name: 'Loaded on Vessel / Aircraft',
+      defaultSequence: 20,
+      allowMultiple: false,
+      isMandatoryForClosure: false,
+      notifyCustomerByDefault: true,
+    },
+    {
+      code: 'DEPARTED',
+      name: 'Departed Origin',
+      defaultSequence: 30,
+      allowMultiple: false,
+      isMandatoryForClosure: false,
+      notifyCustomerByDefault: true,
+    },
+    {
+      code: 'TRANSSHIPMENT',
+      name: 'Transshipment',
+      defaultSequence: 40,
+      allowMultiple: true,
+      isMandatoryForClosure: false,
+      notifyCustomerByDefault: true,
+    },
+    {
+      code: 'ARRIVED',
+      name: 'Arrived Destination',
+      defaultSequence: 50,
+      allowMultiple: false,
+      isMandatoryForClosure: false,
+      notifyCustomerByDefault: true,
+    },
+    {
+      code: 'CUSTOMS_CLEARED',
+      name: 'Customs Cleared',
+      defaultSequence: 60,
+      allowMultiple: false,
+      isMandatoryForClosure: false,
+      notifyCustomerByDefault: true,
+    },
+    {
+      code: 'DELIVERED',
+      name: 'Delivered (POD)',
+      defaultSequence: 70,
+      allowMultiple: false,
+      isMandatoryForClosure: false,
+      notifyCustomerByDefault: true,
+    },
+  ];
+
+  for (const mt of DEFAULT_MILESTONE_TYPES) {
+    await prisma.milestoneType.upsert({
+      where: { code: mt.code },
+      update: {
+        name: mt.name,
+        defaultSequence: mt.defaultSequence,
+        allowMultiple: mt.allowMultiple,
+        notifyCustomerByDefault: mt.notifyCustomerByDefault,
+        isActive: true,
+      },
+      create: {
+        code: mt.code,
+        name: mt.name,
+        mode: null,
+        defaultSequence: mt.defaultSequence,
+        allowMultiple: mt.allowMultiple,
+        isMandatoryForClosure: mt.isMandatoryForClosure,
+        notifyCustomerByDefault: mt.notifyCustomerByDefault,
+        isActive: true,
+      },
+    });
+  }
+
+  console.log(`Milestone types upserted: ${DEFAULT_MILESTONE_TYPES.length}`);
 }
 
 try {

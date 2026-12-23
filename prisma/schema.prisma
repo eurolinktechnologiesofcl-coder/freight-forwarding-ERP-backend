@@ -945,6 +945,7 @@ model Vendor {
   rateRequestRecipients VendorRateRequestRecipient[]
   rateRequestEmailLogs  VendorRateRequestEmailLog[]
   costingLines          CostingLine[]
+  jobBudgetLines        JobBudgetLine[]
   jobTransports         JobTransport[]
   jobAdditionalCosts    JobAdditionalCost[]
   journalEntryLines     JournalEntryLine[]
@@ -1187,6 +1188,7 @@ enum JobBudgetStatus {
 
 enum JobBudgetLineSource {
   QUOTATION
+  COSTING
   MANUAL
 }
 
@@ -1851,9 +1853,10 @@ model Job {
   mode                 TransportMode
   originPortId         String?               @map("origin_port_id") @db.Uuid
   destinationPortId    String?               @map("destination_port_id") @db.Uuid
-  currencyId           String                @map("currency_id") @db.Uuid
-  exchangeRateSnapshot Decimal               @map("exchange_rate_snapshot") @db.Decimal(18, 6)
-  budgetRevenueTotal   Decimal?              @map("budget_revenue_total") @db.Decimal(18, 4)
+  currencyId              String                @map("currency_id") @db.Uuid
+  exchangeRateSnapshot    Decimal               @map("exchange_rate_snapshot") @db.Decimal(18, 6)
+  quotationCarrierCharges Decimal?              @map("quotation_carrier_charges") @db.Decimal(18, 4)
+  budgetRevenueTotal      Decimal?              @map("budget_revenue_total") @db.Decimal(18, 4)
   budgetCostTotal      Decimal?              @map("budget_cost_total") @db.Decimal(18, 4)
   budgetStatus         JobBudgetStatus       @default(PENDING) @map("budget_status")
   creditCheckStatus    JobCreditCheckStatus  @default(PENDING) @map("credit_check_status")
@@ -1912,10 +1915,14 @@ model JobBudgetLine {
   id                   String                      @id @default(uuid()) @db.Uuid
   jobId                String                      @map("job_id") @db.Uuid
   chargeCodeId         String                      @map("charge_code_id") @db.Uuid
+  vendorId             String?                     @map("vendor_id") @db.Uuid
+  quantity             Decimal                     @default(1) @db.Decimal(18, 4)
+  unitRate             Decimal                     @default(0) @map("unit_rate") @db.Decimal(18, 4)
   budgetCost           Decimal                     @map("budget_cost") @db.Decimal(18, 4)
   budgetRevenue        Decimal                     @map("budget_revenue") @db.Decimal(18, 4)
   currencyId           String                      @map("currency_id") @db.Uuid
   exchangeRateSnapshot Decimal                     @map("exchange_rate_snapshot") @db.Decimal(18, 6)
+  notes                String?                     @db.VarChar(500)
   source               JobBudgetLineSource         @default(QUOTATION) @map("source")
   approvalStatus       JobBudgetLineApprovalStatus @default(APPROVED) @map("approval_status")
   createdById          String?                     @map("created_by_id") @db.Uuid
@@ -1927,15 +1934,18 @@ model JobBudgetLine {
   createdAt            DateTime                    @default(now()) @map("created_at")
   updatedAt            DateTime                    @default(now()) @updatedAt @map("updated_at")
 
-  job        Job        @relation(fields: [jobId], references: [id], onDelete: Restrict)
-  chargeCode ChargeCode @relation(fields: [chargeCodeId], references: [id], onDelete: Restrict)
-  currency   Currency   @relation(fields: [currencyId], references: [id], onDelete: Restrict)
-  createdBy  User?      @relation("JobBudgetLineCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
-  updatedBy  User?      @relation("JobBudgetLineUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
-  approvedBy User?      @relation("JobBudgetLineApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
-  deletedBy  User?      @relation("JobBudgetLineDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)
+  job         Job          @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  chargeCode  ChargeCode   @relation(fields: [chargeCodeId], references: [id], onDelete: Restrict)
+  vendor      Vendor?      @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  currency    Currency     @relation(fields: [currencyId], references: [id], onDelete: Restrict)
+  createdBy   User?        @relation("JobBudgetLineCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedBy   User?        @relation("JobBudgetLineUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  approvedBy  User?        @relation("JobBudgetLineApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  deletedBy   User?        @relation("JobBudgetLineDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)
+  apBillLines ApBillLine[]
 
   @@index([jobId])
+  @@index([jobId, vendorId])
   @@index([jobId, deletedAt])
   @@map("job_budget_lines")
 }
@@ -2790,6 +2800,7 @@ model ApBillLine {
   chargeCodeId     String?  @map("charge_code_id") @db.Uuid
   expenseAccountId String   @map("expense_account_id") @db.Uuid
   jobId            String?  @map("job_id") @db.Uuid
+  jobBudgetLineId  String?  @map("job_budget_line_id") @db.Uuid
   description      String   @db.VarChar(500)
   quantity         Decimal  @db.Decimal(18, 4)
   unitPrice        Decimal  @map("unit_price") @db.Decimal(20, 6)
@@ -2807,12 +2818,14 @@ model ApBillLine {
   chargeCode     ChargeCode?     @relation(fields: [chargeCodeId], references: [id], onDelete: Restrict)
   expenseAccount ChartOfAccount  @relation("ApBillLineExpenseAccount", fields: [expenseAccountId], references: [id], onDelete: Restrict)
   job            Job?            @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  jobBudgetLine  JobBudgetLine?  @relation(fields: [jobBudgetLineId], references: [id], onDelete: Restrict)
   taxType        TaxType?        @relation(fields: [taxTypeId], references: [id], onDelete: Restrict)
   taxAccount     ChartOfAccount? @relation("ApBillLineTaxAccount", fields: [taxAccountId], references: [id], onDelete: Restrict)
 
   @@unique([billId, lineNumber])
   @@index([billId])
   @@index([jobId])
+  @@index([jobBudgetLineId])
   @@map("ap_bill_lines")
 }
 
