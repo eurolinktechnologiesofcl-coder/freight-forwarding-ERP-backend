@@ -26,7 +26,15 @@ export class JobCostingService {
       include: {
         customer: { select: { id: true, name: true } },
         currency: { select: { id: true, code: true } },
-        budgetLines: { select: { budgetCost: true, budgetRevenue: true } },
+        budgetLines: {
+          where: { deletedAt: null },
+          select: {
+            budgetCost: true,
+            budgetRevenue: true,
+            currencyId: true,
+            exchangeRateSnapshot: true,
+          },
+        },
         apBills: {
           where: { status: ApBillStatus.POSTED },
           select: { subtotalBase: true, totalBase: true },
@@ -53,41 +61,121 @@ export class JobCostingService {
 
     const config = await this.prisma.accountingConfig.findFirst({
       where: { isActive: true },
-      include: { baseCurrency: { select: { code: true } } },
+      include: {
+        baseCurrency: { select: { id: true, code: true, decimalPlaces: true } },
+      },
     });
-    const baseCurrencyCode = config?.baseCurrency.code ?? 'USD';
+    const baseCurrencyId =
+      (config as { baseCurrencyId?: string } | null)?.baseCurrencyId ??
+      config?.baseCurrency?.id ??
+      null;
+    const baseCurrencyCode = config?.baseCurrency?.code ?? 'USD';
+    const baseDecimalPlaces = config?.baseCurrency?.decimalPlaces ?? 2;
 
     return jobs.map((job) => {
-      const budgetRevenue = job.budgetLines.reduce(
-        (s, l) => s + Number(l.budgetRevenue ?? 0),
-        0,
-      );
-      const budgetCost = job.budgetLines.reduce(
-        (s, l) => s + Number(l.budgetCost ?? 0),
-        0,
-      );
+      let budgetRevenueDec = new Prisma.Decimal(0);
+      let budgetCostDec = new Prisma.Decimal(0);
+      let budgetRevenueBaseDec = new Prisma.Decimal(0);
+      let budgetCostBaseDec = new Prisma.Decimal(0);
+      let budgetConversionIncomplete = false;
 
-      let revenueBase = 0;
-      for (const inv of job.arInvoices) {
-        revenueBase += Number(inv.subtotalBase ?? 0);
-        for (const n of inv.notesList) {
-          const amt = Number(n.amountBase ?? 0);
-          revenueBase += n.noteType === ArNoteType.DEBIT_NOTE ? amt : -amt;
+      for (const l of job.budgetLines) {
+        const lineRevDec = new Prisma.Decimal(l.budgetRevenue ?? 0);
+        const lineCostDec = new Prisma.Decimal(l.budgetCost ?? 0);
+        budgetRevenueDec = budgetRevenueDec.add(lineRevDec);
+        budgetCostDec = budgetCostDec.add(lineCostDec);
+
+        const isBaseCurrencyLine = Boolean(
+          baseCurrencyId && l.currencyId === baseCurrencyId,
+        );
+        let rateDec: Prisma.Decimal | null = null;
+        if (isBaseCurrencyLine) {
+          rateDec = new Prisma.Decimal(1);
+        } else if (
+          l.exchangeRateSnapshot !== null &&
+          l.exchangeRateSnapshot !== undefined
+        ) {
+          try {
+            const parsed = new Prisma.Decimal(l.exchangeRateSnapshot);
+            if (parsed.isFinite() && parsed.gt(0)) {
+              rateDec = parsed;
+            }
+          } catch {
+            rateDec = null;
+          }
+        }
+
+        if (!rateDec) {
+          budgetConversionIncomplete = true;
+        } else {
+          budgetRevenueBaseDec = budgetRevenueBaseDec.add(
+            lineRevDec
+              .mul(rateDec)
+              .toDecimalPlaces(baseDecimalPlaces, Prisma.Decimal.ROUND_HALF_UP),
+          );
+          budgetCostBaseDec = budgetCostBaseDec.add(
+            lineCostDec
+              .mul(rateDec)
+              .toDecimalPlaces(baseDecimalPlaces, Prisma.Decimal.ROUND_HALF_UP),
+          );
         }
       }
 
-      const directCostBase = job.apBills.reduce(
-        (s, b) => s + Number(b.subtotalBase ?? 0),
-        0,
+      let revenueBaseDec = new Prisma.Decimal(0);
+      for (const inv of job.arInvoices) {
+        revenueBaseDec = revenueBaseDec.add(
+          new Prisma.Decimal(inv.subtotalBase ?? 0),
+        );
+        for (const n of inv.notesList) {
+          const amtDec = new Prisma.Decimal(n.amountBase ?? 0);
+          revenueBaseDec =
+            n.noteType === ArNoteType.DEBIT_NOTE
+              ? revenueBaseDec.add(amtDec)
+              : revenueBaseDec.sub(amtDec);
+        }
+      }
+
+      let directCostBaseDec = new Prisma.Decimal(0);
+      for (const b of job.apBills) {
+        directCostBaseDec = directCostBaseDec.add(
+          new Prisma.Decimal(b.subtotalBase ?? 0),
+        );
+      }
+
+      let accrualCostBaseDec = new Prisma.Decimal(0);
+      for (const a of job.jobAccruals) {
+        accrualCostBaseDec = accrualCostBaseDec.add(
+          new Prisma.Decimal(a.amountBase ?? 0),
+        );
+      }
+
+      const revenueBaseRounded = revenueBaseDec.toDecimalPlaces(
+        baseDecimalPlaces,
+        Prisma.Decimal.ROUND_HALF_UP,
       );
-      const accrualCostBase = job.jobAccruals.reduce(
-        (s, a) => s + Number(a.amountBase ?? 0),
-        0,
+      const directCostBaseRounded = directCostBaseDec.toDecimalPlaces(
+        baseDecimalPlaces,
+        Prisma.Decimal.ROUND_HALF_UP,
       );
-      const totalCostBase = directCostBase + accrualCostBase;
-      const grossProfitBase = revenueBase - totalCostBase;
-      const marginPercent =
-        revenueBase > 0 ? Number(((grossProfitBase / revenueBase) * 100).toFixed(2)) : 0;
+      const accrualCostBaseRounded = accrualCostBaseDec.toDecimalPlaces(
+        baseDecimalPlaces,
+        Prisma.Decimal.ROUND_HALF_UP,
+      );
+      const totalCostBaseRounded = directCostBaseRounded
+        .add(accrualCostBaseRounded)
+        .toDecimalPlaces(baseDecimalPlaces, Prisma.Decimal.ROUND_HALF_UP);
+      const grossProfitBaseRounded = revenueBaseRounded
+        .sub(totalCostBaseRounded)
+        .toDecimalPlaces(baseDecimalPlaces, Prisma.Decimal.ROUND_HALF_UP);
+
+      const marginPercent = revenueBaseRounded.gt(0)
+        ? Number(
+            grossProfitBaseRounded
+              .div(revenueBaseRounded)
+              .mul(100)
+              .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
+          )
+        : 0;
 
       return {
         jobId: job.id,
@@ -97,13 +185,31 @@ export class JobCostingService {
         operationalStatus: job.operationalStatus,
         closureStatus: job.closureStatus,
         baseCurrencyCode,
-        budgetRevenue,
-        budgetCost,
-        revenueBase: Number(revenueBase.toFixed(2)),
-        directCostBase: Number(directCostBase.toFixed(2)),
-        accrualCostBase: Number(accrualCostBase.toFixed(2)),
-        totalCostBase: Number(totalCostBase.toFixed(2)),
-        grossProfitBase: Number(grossProfitBase.toFixed(2)),
+        baseCurrencyDecimalPlaces: baseDecimalPlaces,
+        budgetRevenue: Number(budgetRevenueDec),
+        budgetCost: Number(budgetCostDec),
+        budgetRevenueBase: budgetConversionIncomplete
+          ? null
+          : Number(
+              budgetRevenueBaseDec.toDecimalPlaces(
+                baseDecimalPlaces,
+                Prisma.Decimal.ROUND_HALF_UP,
+              ),
+            ),
+        budgetCostBase: budgetConversionIncomplete
+          ? null
+          : Number(
+              budgetCostBaseDec.toDecimalPlaces(
+                baseDecimalPlaces,
+                Prisma.Decimal.ROUND_HALF_UP,
+              ),
+            ),
+        budgetConversionIncomplete,
+        revenueBase: Number(revenueBaseRounded),
+        directCostBase: Number(directCostBaseRounded),
+        accrualCostBase: Number(accrualCostBaseRounded),
+        totalCostBase: Number(totalCostBaseRounded),
+        grossProfitBase: Number(grossProfitBaseRounded),
         marginPercent,
       };
     });

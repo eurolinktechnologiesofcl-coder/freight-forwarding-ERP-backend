@@ -232,8 +232,9 @@ export class CashBookService {
         ? entry.offsetGlAccountId
         : entry.cashOrBankGlAccountId;
 
-      const journal = await tx.journalEntry.create({
-        data: {
+      const journal = await this.createAndPostJournal(
+        tx,
+        {
           entryNumber: journalNumber,
           entryDate: postDate,
           postingDate: now,
@@ -246,12 +247,9 @@ export class CashBookService {
           baseCurrencyId: entry.baseCurrencyId,
           exchangeRate: entry.exchangeRate,
           description: `${entry.entryType} ${entry.entryNumber}${entry.remarks ? ` — ${entry.remarks}` : ''}`,
-          status: JournalEntryStatus.POSTED,
           totalDebitBase: entry.amountBase,
           totalCreditBase: entry.amountBase,
           createdById: actorId,
-          postedById: actorId,
-          postedAt: now,
           lines: {
             create: [
               {
@@ -281,7 +279,9 @@ export class CashBookService {
             ],
           },
         },
-      });
+        actorId,
+        now,
+      );
 
       return tx.cashBookEntry.update({
         where: { id: entry.id },
@@ -342,8 +342,9 @@ export class CashBookService {
           ? entry.offsetGlAccountId
           : entry.cashOrBankGlAccountId;
 
-        const journal = await tx.journalEntry.create({
-          data: {
+        const journal = await this.createAndPostJournal(
+          tx,
+          {
             entryNumber: journalNumber,
             entryDate: postDate,
             postingDate: now,
@@ -356,12 +357,9 @@ export class CashBookService {
             baseCurrencyId: entry.baseCurrencyId,
             exchangeRate: entry.exchangeRate,
             description: `PDC Confirmed ${entry.entryNumber} (${entry.chequeNo ?? 'Cheque'})`,
-            status: JournalEntryStatus.POSTED,
             totalDebitBase: entry.amountBase,
             totalCreditBase: entry.amountBase,
             createdById: actorId,
-            postedById: actorId,
-            postedAt: now,
             lines: {
               create: [
                 {
@@ -391,7 +389,9 @@ export class CashBookService {
               ],
             },
           },
-        });
+          actorId,
+          now,
+        );
 
         return tx.cashBookEntry.update({
           where: { id: entry.id },
@@ -452,6 +452,10 @@ export class CashBookService {
           'journal_entries',
           'entry_number',
         );
+        const originalLines = await tx.journalEntryLine.findMany({
+          where: { journalEntryId: entry.journalEntryId },
+          orderBy: { lineNumber: 'asc' },
+        });
         const isReceipt = RECEIPT_TYPES.has(entry.entryType);
         const debitAccountId = isReceipt
           ? entry.offsetGlAccountId
@@ -460,28 +464,22 @@ export class CashBookService {
           ? entry.cashOrBankGlAccountId
           : entry.offsetGlAccountId;
 
-        const rev = await tx.journalEntry.create({
-          data: {
-            entryNumber: journalNumber,
-            entryDate: now,
-            postingDate: now,
-            fiscalYearId: period.fiscalYearId,
-            accountingPeriodId: period.id,
-            sourceType: JournalSourceType.REVERSAL,
-            sourceEntityId: entry.id,
-            sourceReference: entry.entryNumber,
-            currencyId: entry.currencyId,
-            baseCurrencyId: entry.baseCurrencyId,
-            exchangeRate: entry.exchangeRate,
-            description: `Reversal of ${entry.entryNumber}`,
-            status: JournalEntryStatus.POSTED,
-            totalDebitBase: entry.amountBase,
-            totalCreditBase: entry.amountBase,
-            createdById: actorId,
-            postedById: actorId,
-            postedAt: now,
-            lines: {
-              create: [
+        const reversalLines =
+          originalLines.length > 0
+            ? originalLines.map((origLine, idx) => ({
+                lineNumber: idx + 1,
+                accountId: origLine.accountId,
+                jobId: origLine.jobId,
+                customerId: origLine.customerId,
+                vendorId: origLine.vendorId,
+                description: `Reversal ${entry.entryNumber}`,
+                debitAmount: origLine.creditAmount,
+                creditAmount: origLine.debitAmount,
+                debitBase: origLine.creditBase,
+                creditBase: origLine.debitBase,
+                reversedLineId: origLine.id,
+              }))
+            : [
                 {
                   lineNumber: 1,
                   accountId: debitAccountId,
@@ -500,10 +498,35 @@ export class CashBookService {
                   debitBase: new Prisma.Decimal(0),
                   creditBase: entry.amountBase,
                 },
-              ],
+              ];
+
+        const rev = await this.createAndPostJournal(
+          tx,
+          {
+            entryNumber: journalNumber,
+            entryDate: now,
+            postingDate: now,
+            fiscalYearId: period.fiscalYearId,
+            accountingPeriodId: period.id,
+            sourceType: JournalSourceType.REVERSAL,
+            sourceEntityId: entry.id,
+            sourceReference: entry.entryNumber,
+            reversedEntryId: entry.journalEntryId,
+            reversalReason: `Reversal of Cash Book entry ${entry.entryNumber}`,
+            currencyId: entry.currencyId,
+            baseCurrencyId: entry.baseCurrencyId,
+            exchangeRate: entry.exchangeRate,
+            description: `Reversal of ${entry.entryNumber}`,
+            totalDebitBase: entry.amountBase,
+            totalCreditBase: entry.amountBase,
+            createdById: actorId,
+            lines: {
+              create: reversalLines,
             },
           },
-        });
+          actorId,
+          now,
+        );
         reversalJournalId = rev.id;
       }
 
@@ -515,6 +538,39 @@ export class CashBookService {
         },
         include: ENTRY_INCLUDE,
       });
+    });
+  }
+
+  private async createAndPostJournal(
+    tx: Prisma.TransactionClient,
+    data: Omit<
+      Prisma.JournalEntryUncheckedCreateInput,
+      'status' | 'postedById' | 'postedAt'
+    >,
+    actorId: string,
+    postedAt: Date,
+  ) {
+    // Create as DRAFT with lines first so the DB immutability trigger allows inserting lines,
+    // then transition the header to POSTED.
+    const draft = await tx.journalEntry.create({
+      data: {
+        ...data,
+        status: JournalEntryStatus.DRAFT,
+      },
+    });
+    if (typeof data.reversedEntryId === 'string' && data.reversedEntryId) {
+      await tx.journalEntry.update({
+        where: { id: data.reversedEntryId },
+        data: { status: JournalEntryStatus.REVERSED },
+      });
+    }
+    return tx.journalEntry.update({
+      where: { id: draft.id },
+      data: {
+        status: JournalEntryStatus.POSTED,
+        postedById: actorId,
+        postedAt,
+      },
     });
   }
 

@@ -271,8 +271,9 @@ export class OpeningBalancesService {
       const debitAccountId = isDebit ? ob.glAccountId : ob.offsetAccountId;
       const creditAccountId = isDebit ? ob.offsetAccountId : ob.glAccountId;
 
-      const journal = await tx.journalEntry.create({
-        data: {
+      const journal = await this.createAndPostJournal(
+        tx,
+        {
           entryNumber: journalNumber,
           entryDate: ob.asOfDate,
           postingDate: now,
@@ -285,12 +286,9 @@ export class OpeningBalancesService {
           baseCurrencyId: ob.baseCurrencyId,
           exchangeRate: ob.exchangeRate,
           description: `${ob.balanceType} Opening Balance ${ob.entryNumber}${ob.referenceNo ? ` (${ob.referenceNo})` : ''}`,
-          status: JournalEntryStatus.POSTED,
           totalDebitBase: ob.amountBase,
           totalCreditBase: ob.amountBase,
           createdById: actorId,
-          postedById: actorId,
-          postedAt: now,
           lines: {
             create: [
               {
@@ -318,7 +316,9 @@ export class OpeningBalancesService {
             ],
           },
         },
-      });
+        actorId,
+        now,
+      );
 
       return tx.openingBalance.update({
         where: { id: ob.id },
@@ -359,32 +359,28 @@ export class OpeningBalancesService {
           'journal_entries',
           'entry_number',
         );
+        const originalLines = await tx.journalEntryLine.findMany({
+          where: { journalEntryId: ob.journalEntryId },
+          orderBy: { lineNumber: 'asc' },
+        });
         const isDebit = ob.direction === OpeningBalanceDirection.DEBIT;
         const debitAccountId = isDebit ? ob.offsetAccountId : ob.glAccountId;
         const creditAccountId = isDebit ? ob.glAccountId : ob.offsetAccountId;
-
-        const rev = await tx.journalEntry.create({
-          data: {
-            entryNumber: journalNumber,
-            entryDate: now,
-            postingDate: now,
-            fiscalYearId: period.fiscalYearId,
-            accountingPeriodId: period.id,
-            sourceType: JournalSourceType.REVERSAL,
-            sourceEntityId: ob.id,
-            sourceReference: ob.entryNumber,
-            currencyId: ob.currencyId,
-            baseCurrencyId: ob.baseCurrencyId,
-            exchangeRate: ob.exchangeRate,
-            description: `Reversal of Opening Balance ${ob.entryNumber}`,
-            status: JournalEntryStatus.POSTED,
-            totalDebitBase: ob.amountBase,
-            totalCreditBase: ob.amountBase,
-            createdById: actorId,
-            postedById: actorId,
-            postedAt: now,
-            lines: {
-              create: [
+        const reversalLines =
+          originalLines.length > 0
+            ? originalLines.map((origLine, idx) => ({
+                lineNumber: idx + 1,
+                accountId: origLine.accountId,
+                customerId: origLine.customerId,
+                vendorId: origLine.vendorId,
+                description: `Reversal ${ob.entryNumber}`,
+                debitAmount: origLine.creditAmount,
+                creditAmount: origLine.debitAmount,
+                debitBase: origLine.creditBase,
+                creditBase: origLine.debitBase,
+                reversedLineId: origLine.id,
+              }))
+            : [
                 {
                   lineNumber: 1,
                   accountId: debitAccountId,
@@ -407,10 +403,35 @@ export class OpeningBalancesService {
                   debitBase: new Prisma.Decimal(0),
                   creditBase: ob.amountBase,
                 },
-              ],
+              ];
+
+        const rev = await this.createAndPostJournal(
+          tx,
+          {
+            entryNumber: journalNumber,
+            entryDate: now,
+            postingDate: now,
+            fiscalYearId: period.fiscalYearId,
+            accountingPeriodId: period.id,
+            sourceType: JournalSourceType.REVERSAL,
+            sourceEntityId: ob.id,
+            sourceReference: ob.entryNumber,
+            reversedEntryId: ob.journalEntryId,
+            reversalReason: `Reversal of Opening Balance ${ob.entryNumber}`,
+            currencyId: ob.currencyId,
+            baseCurrencyId: ob.baseCurrencyId,
+            exchangeRate: ob.exchangeRate,
+            description: `Reversal of Opening Balance ${ob.entryNumber}`,
+            totalDebitBase: ob.amountBase,
+            totalCreditBase: ob.amountBase,
+            createdById: actorId,
+            lines: {
+              create: reversalLines,
             },
           },
-        });
+          actorId,
+          now,
+        );
         reversalJournalId = rev.id;
       }
 
@@ -422,6 +443,37 @@ export class OpeningBalancesService {
         },
         include: OB_INCLUDE,
       });
+    });
+  }
+
+  private async createAndPostJournal(
+    tx: Prisma.TransactionClient,
+    data: Omit<
+      Prisma.JournalEntryUncheckedCreateInput,
+      'status' | 'postedById' | 'postedAt'
+    >,
+    actorId: string,
+    postedAt: Date,
+  ) {
+    const draft = await tx.journalEntry.create({
+      data: {
+        ...data,
+        status: JournalEntryStatus.DRAFT,
+      },
+    });
+    if (typeof data.reversedEntryId === 'string' && data.reversedEntryId) {
+      await tx.journalEntry.update({
+        where: { id: data.reversedEntryId },
+        data: { status: JournalEntryStatus.REVERSED },
+      });
+    }
+    return tx.journalEntry.update({
+      where: { id: draft.id },
+      data: {
+        status: JournalEntryStatus.POSTED,
+        postedById: actorId,
+        postedAt,
+      },
     });
   }
 

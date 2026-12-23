@@ -276,4 +276,191 @@ describe('JobCostingService & JobClosureService (CLS-01 to CLS-05)', () => {
     expect(reopened.job.closureStatus).toBe(JobClosureStatus.REOPENED);
     expect(reopened.job.isReadOnly).toBe(false);
   });
+
+  describe('Phase 5I-B Base-Currency Budget Conversion & KWD Rounding', () => {
+    const baseCfg = {
+      baseCurrencyId: 'curr-kwd',
+      baseCurrency: { id: 'curr-kwd', code: 'KWD', decimalPlaces: 3 },
+    };
+
+    it('converts INR 2,000 and INR 1,400 at 0.0036 to KWD 7.200 and KWD 5.040 while preserving original amounts', async () => {
+      const prismaMock = {
+        job: {
+          findMany: vi.fn().mockResolvedValue([
+            {
+              id: jobId,
+              jobNo: 'JOB-5IB-1',
+              mode: 'SEA_FCL',
+              operationalStatus: 'OPEN',
+              closureStatus: JobClosureStatus.OPEN,
+              isReadOnly: false,
+              customer: { id: 'c1', name: 'Customer 1' },
+              currency: { id: 'curr-inr', code: 'INR' },
+              budgetLines: [
+                {
+                  budgetRevenue: new Prisma.Decimal('2000.00'),
+                  budgetCost: new Prisma.Decimal('1000.00'),
+                  currencyId: 'curr-inr',
+                  exchangeRateSnapshot: new Prisma.Decimal('0.0036'),
+                },
+                {
+                  budgetRevenue: new Prisma.Decimal('0.00'),
+                  budgetCost: new Prisma.Decimal('400.00'),
+                  currencyId: 'curr-inr',
+                  exchangeRateSnapshot: new Prisma.Decimal('0.0036'),
+                },
+              ],
+              arInvoices: [
+                {
+                  id: 'inv-1',
+                  subtotalBase: new Prisma.Decimal('7.200'),
+                  totalBase: new Prisma.Decimal('7.200'),
+                  notesList: [],
+                },
+              ],
+              apBills: [
+                {
+                  subtotalBase: new Prisma.Decimal('5.040'),
+                  totalBase: new Prisma.Decimal('5.040'),
+                },
+              ],
+              jobAccruals: [],
+            },
+          ]),
+        },
+        accountingConfig: {
+          findFirst: vi.fn().mockResolvedValue(baseCfg),
+        },
+      };
+
+      const costingService = new JobCostingService(
+        prismaMock as unknown as PrismaService,
+      );
+      const rows = await costingService.getAllJobProfitability();
+
+      expect(prismaMock.job.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          include: expect.objectContaining({
+            budgetLines: expect.objectContaining({
+              where: { deletedAt: null },
+            }),
+          }),
+        }),
+      );
+
+      expect(rows[0].baseCurrencyCode).toBe('KWD');
+      expect(rows[0].baseCurrencyDecimalPlaces).toBe(3);
+      expect(rows[0].budgetRevenue).toBe(2000);
+      expect(rows[0].budgetCost).toBe(1400);
+      expect(rows[0].budgetRevenueBase).toBe(7.2);
+      expect(rows[0].budgetCostBase).toBe(5.04);
+      expect(rows[0].budgetConversionIncomplete).toBe(false);
+      expect(rows[0].revenueBase).toBe(7.2);
+      expect(rows[0].directCostBase).toBe(5.04);
+      expect(rows[0].grossProfitBase).toBe(2.16);
+    });
+
+    it('converts mixed-currency budget lines (INR, USD, and base KWD) using ROUND_HALF_UP to 3 decimals', async () => {
+      const prismaMock = {
+        job: {
+          findMany: vi.fn().mockResolvedValue([
+            {
+              id: jobId,
+              jobNo: 'JOB-5IB-2',
+              mode: 'SEA_FCL',
+              operationalStatus: 'OPEN',
+              closureStatus: JobClosureStatus.OPEN,
+              isReadOnly: false,
+              customer: { id: 'c1', name: 'Customer 1' },
+              currency: { id: 'curr-inr', code: 'INR' },
+              budgetLines: [
+                {
+                  // 100 * 0.003555 = 0.3555 -> HALF_UP 0.356 KWD
+                  budgetRevenue: new Prisma.Decimal('100.00'),
+                  budgetCost: new Prisma.Decimal('0.00'),
+                  currencyId: 'curr-inr',
+                  exchangeRateSnapshot: new Prisma.Decimal('0.003555'),
+                },
+                {
+                  // Base currency KWD uses rate 1 -> 2.500 KWD
+                  budgetRevenue: new Prisma.Decimal('0.000'),
+                  budgetCost: new Prisma.Decimal('2.500'),
+                  currencyId: 'curr-kwd',
+                  exchangeRateSnapshot: new Prisma.Decimal('1'),
+                },
+                {
+                  // USD 10 * 0.308 = 3.080 KWD
+                  budgetRevenue: new Prisma.Decimal('10.00'),
+                  budgetCost: new Prisma.Decimal('5.00'),
+                  currencyId: 'curr-usd',
+                  exchangeRateSnapshot: new Prisma.Decimal('0.308'),
+                },
+              ],
+              arInvoices: [],
+              apBills: [],
+              jobAccruals: [],
+            },
+          ]),
+        },
+        accountingConfig: {
+          findFirst: vi.fn().mockResolvedValue(baseCfg),
+        },
+      };
+
+      const costingService = new JobCostingService(
+        prismaMock as unknown as PrismaService,
+      );
+      const rows = await costingService.getAllJobProfitability();
+
+      expect(rows[0].budgetConversionIncomplete).toBe(false);
+      // 0.356 + 3.080 = 3.436
+      expect(rows[0].budgetRevenueBase).toBe(3.436);
+      // 2.500 + 1.540 = 4.040
+      expect(rows[0].budgetCostBase).toBe(4.04);
+    });
+
+    it('flags budgetConversionIncomplete = true and does not substitute 1 when a foreign-currency line has an invalid snapshot', async () => {
+      const prismaMock = {
+        job: {
+          findMany: vi.fn().mockResolvedValue([
+            {
+              id: jobId,
+              jobNo: 'JOB-5IB-3',
+              mode: 'SEA_FCL',
+              operationalStatus: 'OPEN',
+              closureStatus: JobClosureStatus.OPEN,
+              isReadOnly: false,
+              customer: { id: 'c1', name: 'Customer 1' },
+              currency: { id: 'curr-inr', code: 'INR' },
+              budgetLines: [
+                {
+                  budgetRevenue: new Prisma.Decimal('2000.00'),
+                  budgetCost: new Prisma.Decimal('1400.00'),
+                  currencyId: 'curr-inr',
+                  exchangeRateSnapshot: new Prisma.Decimal('0'),
+                },
+              ],
+              arInvoices: [],
+              apBills: [],
+              jobAccruals: [],
+            },
+          ]),
+        },
+        accountingConfig: {
+          findFirst: vi.fn().mockResolvedValue(baseCfg),
+        },
+      };
+
+      const costingService = new JobCostingService(
+        prismaMock as unknown as PrismaService,
+      );
+      const rows = await costingService.getAllJobProfitability();
+
+      expect(rows[0].budgetRevenue).toBe(2000);
+      expect(rows[0].budgetCost).toBe(1400);
+      expect(rows[0].budgetRevenueBase).toBeNull();
+      expect(rows[0].budgetCostBase).toBeNull();
+      expect(rows[0].budgetConversionIncomplete).toBe(true);
+    });
+  });
 });
