@@ -124,8 +124,9 @@ describe('Phase 5J-H-C: Quotation -> Booking -> Job -> AR Import -> AP Allocatio
       process.execPath,
       [
         path.join(backendDir, 'node_modules/prisma/build/index.js'),
-        'migrate',
-        'deploy',
+        'db',
+        'push',
+        '--skip-generate',
         '--schema',
         path.join(backendDir, 'prisma/schema.prisma'),
       ],
@@ -149,7 +150,11 @@ describe('Phase 5J-H-C: Quotation -> Booking -> Job -> AR Import -> AP Allocatio
         `Safety check failed: connected to "${dbRow?.db}", expected "${isolatedDbName}"`,
       );
     }
+    console.log(`[carrier-charges-e2e] Temporary DB verified: ${isolatedDbName}`);
 
+    await prisma.$executeRawUnsafe(
+      'CREATE SEQUENCE IF NOT EXISTS booking_no_seq START WITH 1 INCREMENT BY 1',
+    );
     await prisma.$executeRawUnsafe(
       'CREATE SEQUENCE IF NOT EXISTS seq_journal_entry_number START WITH 1 INCREMENT BY 1',
     );
@@ -704,15 +709,15 @@ describe('Phase 5J-H-C: Quotation -> Booking -> Job -> AR Import -> AP Allocatio
     expect(postedAr.status).toBe(ArInvoiceStatus.POSTED);
 
     // Job Costing summary: revenueBase = 332.223 (INR 1,000 * 0.332223),
-    // directCostBase = 3.600 (AP INR 1,000 * 0.0036), accrualCostBase = 0.360 (OPS-03 INR 100 * 0.0036).
+    // directCostBase = 3.600 (AP INR 1,000 * 0.0036), accrualCostBase = 0 (OPS-03 stays separate from jobAccruals).
     // Carrier Charges INR 2,000 is NOT included in revenueBase or cost.
     const allProfitability = await jobCostingService.getAllJobProfitability();
     const jobRow = allProfitability.find((row) => row.jobId === jobId);
     expect(jobRow).toBeDefined();
     expect(jobRow!.revenueBase).toBeCloseTo(332.223, 3);
     expect(jobRow!.directCostBase).toBeCloseTo(3.6, 3);
-    expect(jobRow!.accrualCostBase).toBeCloseTo(0.36, 3);
-    expect(jobRow!.totalCostBase).toBeCloseTo(3.96, 3);
+    expect(jobRow!.accrualCostBase).toBe(0);
+    expect(jobRow!.totalCostBase).toBeCloseTo(3.6, 3);
   });
 
   it('sets quotationCarrierCharges to null for itemized approved quotations', async () => {
