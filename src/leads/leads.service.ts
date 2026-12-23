@@ -1309,22 +1309,8 @@ export class LeadsService {
     location: { countryId: string; stateId: string | null; cityId: string | null },
   ): Promise<MatchedAgentResult[]> {
     const coverageOr: Prisma.VendorCoverageWhereInput[] = [
-      { countryId: location.countryId, stateId: null, cityId: null },
+      { countryId: location.countryId },
     ];
-    if (location.stateId) {
-      coverageOr.push({
-        countryId: location.countryId,
-        stateId: location.stateId,
-        cityId: null,
-      });
-    }
-    if (location.cityId) {
-      coverageOr.push({
-        countryId: location.countryId,
-        stateId: location.stateId,
-        cityId: location.cityId,
-      });
-    }
 
     const vendors = await db.vendor.findMany({
       where: {

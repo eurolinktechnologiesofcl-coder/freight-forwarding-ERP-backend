@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
+import { StorageModule } from '../storage/storage.module.js';
 import { DevEmailProvider } from './dev-email.provider.js';
 import { EMAIL_PROVIDER } from './email-provider.interface.js';
 import { SmtpEmailProvider } from './smtp-email.provider.js';
@@ -11,7 +12,7 @@ import { NotificationsOutboxWorker } from './notifications-outbox.worker.js';
 import { NotificationsService } from './notifications.service.js';
 
 @Module({
-  imports: [ConfigModule],
+  imports: [ConfigModule, StorageModule],
   controllers: [NotificationTemplatesController, NotificationsController],
   providers: [
     {

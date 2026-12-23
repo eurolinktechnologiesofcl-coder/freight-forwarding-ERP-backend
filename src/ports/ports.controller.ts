@@ -59,4 +59,13 @@ export class PortsController {
   ) {
     return this.portsService.deactivatePort(id, user.id);
   }
+
+  @Patch(':id/reactivate')
+  @RequirePermissions('master_data.update')
+  reactivatePort(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.portsService.reactivatePort(id, user.id);
+  }
 }

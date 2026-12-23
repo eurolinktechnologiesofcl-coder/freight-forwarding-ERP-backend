@@ -375,6 +375,39 @@ export class PortsService {
     });
   }
 
+  async reactivatePort(id: string, actorId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const lockedRows = await tx.$queryRaw<LockedPortRow[]>`
+        SELECT id, code, name, port_type, country_id, city_id, is_active
+        FROM ports
+        WHERE id = ${id}::uuid
+        FOR UPDATE
+      `;
+      const locked = lockedRows[0];
+      if (!locked) {
+        throw new NotFoundException(`Port ${id} not found`);
+      }
+      if (locked.is_active) {
+        throw new ConflictException(`Port ${id} is already active`);
+      }
+
+      const reactivated = await tx.port.update({
+        where: { id },
+        data: { isActive: true },
+        select: PORT_SELECT,
+      });
+
+      await this.writeAuditLog(tx, actorId, 'PORT_REACTIVATED', {
+        entityType: 'Port',
+        entityId: reactivated.id,
+        before: { isActive: false },
+        after: { isActive: true },
+      });
+
+      return reactivated;
+    });
+  }
+
   private async lockAndValidateGeography(
     tx: Prisma.TransactionClient,
     countryId: string,

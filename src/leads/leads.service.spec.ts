@@ -251,6 +251,19 @@ describe('LeadsService', () => {
         where: { key: LEAD_FALLBACK_USER_SETTING_KEY },
       }),
     );
+    expect(txMock.vendor.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          isActive: true,
+          coverages: {
+            some: {
+              isActive: true,
+              OR: [{ countryId }],
+            },
+          },
+        }),
+      }),
+    );
     expect(emailProviderMock.sendEmail).not.toHaveBeenCalled();
     expect(res.status).toBe(LeadStatus.NO_AGENT_MATCH);
     expect(res.notificationDispatch.configurationError).toContain(

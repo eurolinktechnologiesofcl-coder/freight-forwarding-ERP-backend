@@ -329,6 +329,9 @@ export class PodService {
       variables: {
         podId: committed.verifiedPod.id,
         jobNo: committed.jobNo,
+        deliveredAt: committed.verifiedPod.deliveryDateTime?.toISOString() ?? '',
+        remarks: committed.verifiedPod.remarks ?? '',
+        originalFilename: committed.verifiedPod.documentVersion?.originalFilename ?? '',
       },
       actorId,
     });

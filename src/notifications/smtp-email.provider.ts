@@ -7,6 +7,7 @@ import type {
   EmailSendResult,
   SendEmailInput,
 } from './email-provider.interface.js';
+import { buildBrandedHtmlEmail } from './branded-email.util.js';
 
 @Injectable()
 export class SmtpEmailProvider implements EmailProvider {
@@ -30,6 +31,14 @@ export class SmtpEmailProvider implements EmailProvider {
   private extractEmail(address: string): string {
     const match = address.match(/<([^>]+)>/);
     return (match ? match[1] : address).trim();
+  }
+
+  private encodeSubject(subject: string): string {
+    const clean = subject.replace(/[\r\n]+/g, ' ').trim();
+    if (/^[\x20-\x7E]*$/.test(clean)) {
+      return clean;
+    }
+    return `=?UTF-8?B?${Buffer.from(clean, 'utf8').toString('base64')}?=`;
   }
 
   private readResponse(socket: net.Socket | tls.TLSSocket): Promise<string> {
@@ -122,6 +131,7 @@ export class SmtpEmailProvider implements EmailProvider {
       const envelopeFrom = this.extractEmail(this.fromAddress || this.user);
       const envelopeTo = this.extractEmail(input.to);
       const senderDomain = envelopeFrom.split('@')[1] || 'gmail.com';
+      const ehloDomain = senderDomain;
       const messageId = `<${input.idempotencyKey.replace(/[^a-zA-Z0-9._-]/g, '')}.${Date.now()}@${senderDomain}>`;
 
       if (this.port === 465) {
@@ -131,7 +141,7 @@ export class SmtpEmailProvider implements EmailProvider {
         if (!greeting.startsWith('220')) {
           throw new Error(`Unexpected SMTP greeting: ${greeting}`);
         }
-        await this.sendCommand(tlsSock, 'EHLO localhost', '250');
+        await this.sendCommand(tlsSock, `EHLO ${ehloDomain}`, '250');
       } else {
         const plainSock = await this.connectPlain();
         activeSocket = plainSock;
@@ -139,11 +149,11 @@ export class SmtpEmailProvider implements EmailProvider {
         if (!greeting.startsWith('220')) {
           throw new Error(`Unexpected SMTP greeting: ${greeting}`);
         }
-        await this.sendCommand(plainSock, 'EHLO localhost', '250');
+        await this.sendCommand(plainSock, `EHLO ${ehloDomain}`, '250');
         await this.sendCommand(plainSock, 'STARTTLS', '220');
         const tlsSock = await this.upgradeToTls(plainSock);
         activeSocket = tlsSock;
-        await this.sendCommand(tlsSock, 'EHLO localhost', '250');
+        await this.sendCommand(tlsSock, `EHLO ${ehloDomain}`, '250');
       }
 
       if (this.user && this.pass) {
@@ -176,11 +186,14 @@ export class SmtpEmailProvider implements EmailProvider {
         `Date: ${new Date().toUTCString()}`,
         `From: ${this.fromAddress}`,
         `To: ${toHeader}`,
-        `Subject: ${input.subject}`,
+        `Subject: ${this.encodeSubject(input.subject)}`,
         `Message-ID: ${messageId}`,
         `X-Idempotency-Key: ${input.idempotencyKey}`,
         `MIME-Version: 1.0`,
       ];
+
+      const htmlBody = input.html ?? buildBrandedHtmlEmail(input.subject, input.body);
+      const altBoundary = `----=_ApexAlt_${Date.now().toString(16)}`;
 
       if (input.attachments && input.attachments.length > 0) {
         const boundary = `----=_ApexERP_${Date.now().toString(16)}`;
@@ -188,10 +201,19 @@ export class SmtpEmailProvider implements EmailProvider {
           `Content-Type: multipart/mixed; boundary="${boundary}"`,
           '',
           `--${boundary}`,
+          `Content-Type: multipart/alternative; boundary="${altBoundary}"`,
+          '',
+          `--${altBoundary}`,
           `Content-Type: text/plain; charset=UTF-8`,
           `Content-Transfer-Encoding: 8bit`,
           '',
           ...input.body.split(/\r?\n/),
+          `--${altBoundary}`,
+          `Content-Type: text/html; charset=UTF-8`,
+          `Content-Transfer-Encoding: 8bit`,
+          '',
+          htmlBody,
+          `--${altBoundary}--`,
         );
 
         for (const att of input.attachments) {
@@ -210,9 +232,19 @@ export class SmtpEmailProvider implements EmailProvider {
         rawLines.push(`--${boundary}--`);
       } else {
         rawLines.push(
+          `Content-Type: multipart/alternative; boundary="${altBoundary}"`,
+          '',
+          `--${altBoundary}`,
           `Content-Type: text/plain; charset=UTF-8`,
+          `Content-Transfer-Encoding: 8bit`,
           '',
           ...input.body.split(/\r?\n/),
+          `--${altBoundary}`,
+          `Content-Type: text/html; charset=UTF-8`,
+          `Content-Transfer-Encoding: 8bit`,
+          '',
+          htmlBody,
+          `--${altBoundary}--`,
         );
       }
 

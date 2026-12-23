@@ -11,6 +11,7 @@ export interface SendEmailInput {
   recipientName?: string | null;
   subject: string;
   body: string;
+  html?: string;
   idempotencyKey: string;
   attachments?: EmailAttachment[];
 }

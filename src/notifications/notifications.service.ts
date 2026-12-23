@@ -5,6 +5,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type {
@@ -15,10 +16,18 @@ import type {
   Prisma,
 } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
+import {
+  STORAGE_SERVICE,
+  type StorageService,
+} from '../storage/storage.interface.js';
 import type { CreateNotificationTemplateDto } from './dto/create-notification-template.dto.js';
 import type { EnqueueCustomerNotificationDto } from './dto/enqueue-customer-notification.dto.js';
 import type { UpdateNotificationTemplateDto } from './dto/update-notification-template.dto.js';
-import { EMAIL_PROVIDER, type EmailProvider } from './email-provider.interface.js';
+import {
+  EMAIL_PROVIDER,
+  type EmailAttachment,
+  type EmailProvider,
+} from './email-provider.interface.js';
 import { isValidEmailAddress, renderTemplateString } from './template-renderer.js';
 
 interface ClaimedNotificationRow {
@@ -30,6 +39,7 @@ interface ClaimedNotificationRow {
   recipient_email: string | null;
   subject_snapshot: string;
   payload_snapshot: Prisma.JsonValue;
+  proof_of_delivery_id: string | null;
   idempotency_key: string;
   retry_count: number;
   max_retries: number;
@@ -67,6 +77,7 @@ export class NotificationsService {
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
     @Inject(EMAIL_PROVIDER) private readonly emailProvider: EmailProvider,
+    @Optional() @Inject(STORAGE_SERVICE) private readonly storageService?: StorageService,
   ) {
     this.defaultMaxRetries = this.parsePositiveInt(
       this.configService.get<string>('NOTIFICATION_MAX_RETRIES'),
@@ -506,6 +517,7 @@ export class NotificationsService {
           cn.recipient_email,
           cn.subject_snapshot,
           cn.payload_snapshot,
+          cn.proof_of_delivery_id,
           cn.idempotency_key,
           cn.retry_count,
           cn.max_retries
@@ -522,6 +534,7 @@ export class NotificationsService {
         ? (item.payload_snapshot as Record<string, unknown>)
         : {};
     const body = typeof payloadObj.body === 'string' ? payloadObj.body : item.subject_snapshot;
+    const attachments = await this.resolveAttachmentsForNotification(item);
 
     let sendResult;
     try {
@@ -531,6 +544,7 @@ export class NotificationsService {
         subject: item.subject_snapshot,
         body,
         idempotencyKey: item.idempotency_key,
+        ...(attachments.length > 0 ? { attachments } : {}),
       });
     } catch (error) {
       sendResult = {
@@ -693,6 +707,9 @@ export class NotificationsService {
         return `Shipment Update (${jobNo}) - ${milestoneName}`;
       }
     }
+    if (eventType === 'POD_VERIFIED') {
+      return `Proof of Delivery Verified (${jobNo})`;
+    }
     return `Shipment Update (${jobNo}) - ${eventType}`;
   }
 
@@ -739,7 +756,81 @@ export class NotificationsService {
       }
     }
 
+    if (eventType === 'POD_VERIFIED') {
+      const deliveredAt = this.formatFallbackDate(variables.deliveredAt);
+      const originalFilename = String(variables.originalFilename ?? '').trim();
+      const remarks = String(variables.remarks ?? '').trim();
+      const details: string[] = [];
+      if (deliveredAt) details.push(`- Delivery Date & Time: ${deliveredAt}`);
+      if (originalFilename) details.push(`- Document: ${originalFilename}`);
+      if (remarks) details.push(`- Remarks: ${remarks}`);
+
+      return [
+        `Dear ${contactPerson},`,
+        '',
+        `The Proof of Delivery (POD) for shipment ${jobNo} has been verified.`,
+        ...(details.length > 0 ? ['', ...details] : []),
+        '',
+        'Please find the verified Proof of Delivery document attached.',
+      ].join('\n');
+    }
+
     return `Dear ${contactPerson}, shipment ${jobNo} has a new update: ${eventType}.`;
+  }
+
+  private async resolveAttachmentsForNotification(
+    item: ClaimedNotificationRow,
+  ): Promise<EmailAttachment[]> {
+    if (
+      item.event_type !== 'POD_VERIFIED' ||
+      !item.proof_of_delivery_id ||
+      !this.storageService
+    ) {
+      return [];
+    }
+
+    try {
+      const pod = await this.prisma.proofOfDelivery.findUnique({
+        where: { id: item.proof_of_delivery_id },
+        select: {
+          documentVersion: {
+            select: {
+              storageKey: true,
+              originalFilename: true,
+              mimeType: true,
+            },
+          },
+        },
+      });
+      const version = pod?.documentVersion;
+      if (!version?.storageKey) {
+        return [];
+      }
+
+      const stream = await this.storageService.getObjectStream(version.storageKey);
+      const chunks: Buffer[] = [];
+      for await (const chunk of stream) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      return [
+        {
+          filename: version.originalFilename || 'proof-of-delivery',
+          contentType: version.mimeType || 'application/octet-stream',
+          content: Buffer.concat(chunks),
+        },
+      ];
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        JSON.stringify({
+          event: 'POD_ATTACHMENT_LOAD_FAILED',
+          notificationId: item.id,
+          proofOfDeliveryId: item.proof_of_delivery_id,
+          error: msg,
+        }),
+      );
+      return [];
+    }
   }
 
   private formatFallbackDate(value: string | number | boolean | null | undefined): string {
