@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { ApBillMatchStatus, Prisma } from '@prisma/client';
+import { ApBillMatchStatus, ApBillStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
 import type { OverrideApMatchDto, UpdateApToleranceDto } from './dto/ap-matching.dto.js';
 
@@ -141,8 +141,111 @@ export class ApMatchingService {
       0,
     );
 
-    const expectedCost =
-      carrierCost + additionalCost > 0 ? carrierCost + additionalCost : budgetCost;
+    const linkedLines = bill.lines.filter((l) => Boolean(l.jobBudgetLineId));
+    const unlinkedLines = bill.lines.filter((l) => !l.jobBudgetLineId);
+
+    let expectedCost: number;
+    let comparedBillAmount: number;
+    let varianceAmount: number;
+
+    if (linkedLines.length > 0) {
+      const uniqueBudgetIds = Array.from(
+        new Set(linkedLines.map((l) => l.jobBudgetLineId!)),
+      );
+      const budgetById = new Map(
+        bill.job.budgetLines.map((bl) => [bl.id, Number(bl.budgetCost ?? 0)]),
+      );
+
+      // Sum other active (DRAFT, PENDING_APPROVAL, APPROVED, POSTED) allocations per JobBudgetLine
+      const otherAllocatedByLineId = new Map<string, number>();
+      if (typeof this.prisma.apBillLine?.findMany === 'function') {
+        const otherLines = await this.prisma.apBillLine.findMany({
+          where: {
+            jobBudgetLineId: { in: uniqueBudgetIds },
+            billId: { not: billId },
+          },
+          select: {
+            jobBudgetLineId: true,
+            lineAmount: true,
+            bill: { select: { status: true } },
+          },
+        });
+        for (const ol of otherLines) {
+          if (!ol.jobBudgetLineId) continue;
+          if (
+            ol.bill.status === ApBillStatus.VOIDED ||
+            ol.bill.status === ApBillStatus.REVERSED
+          ) {
+            continue;
+          }
+          otherAllocatedByLineId.set(
+            ol.jobBudgetLineId,
+            (otherAllocatedByLineId.get(ol.jobBudgetLineId) ?? 0) +
+              Number(ol.lineAmount ?? 0),
+          );
+        }
+      }
+
+      const thisBillByLineId = new Map<string, number>();
+      for (const l of linkedLines) {
+        const blId = l.jobBudgetLineId!;
+        thisBillByLineId.set(
+          blId,
+          (thisBillByLineId.get(blId) ?? 0) + Number(l.lineAmount ?? 0),
+        );
+      }
+
+      let linkedRemainingTotal = 0;
+      let linkedOverrunTotal = 0;
+      for (const blId of uniqueBudgetIds) {
+        const lineBudget = Number(
+          (
+            linkedLines.find((l) => l.jobBudgetLineId === blId) as {
+              jobBudgetLine?: { budgetCost?: unknown };
+            }
+          )?.jobBudgetLine?.budgetCost ??
+            budgetById.get(blId) ??
+            0,
+        );
+        const otherAllocated = otherAllocatedByLineId.get(blId) ?? 0;
+        const remainingPlanned = Math.max(0, lineBudget - otherAllocated);
+        const thisBilled = thisBillByLineId.get(blId) ?? 0;
+        linkedRemainingTotal += remainingPlanned;
+        if (thisBilled > remainingPlanned) {
+          linkedOverrunTotal += thisBilled - remainingPlanned;
+        }
+      }
+
+      const linkedBilledTotal = linkedLines.reduce(
+        (sum, l) => sum + Number(l.lineAmount ?? 0),
+        0,
+      );
+
+      if (unlinkedLines.length > 0) {
+        const unlinkedBilledTotal = unlinkedLines.reduce(
+          (sum, l) => sum + Number(l.lineAmount ?? 0),
+          0,
+        );
+        const unlinkedExpected = carrierCost + additionalCost;
+        const unlinkedVariance = Math.abs(
+          unlinkedBilledTotal - unlinkedExpected,
+        );
+        expectedCost = linkedRemainingTotal + unlinkedExpected;
+        comparedBillAmount = linkedBilledTotal + unlinkedBilledTotal;
+        varianceAmount = linkedOverrunTotal + unlinkedVariance;
+      } else {
+        expectedCost = linkedRemainingTotal;
+        comparedBillAmount = linkedBilledTotal;
+        varianceAmount = linkedOverrunTotal;
+      }
+    } else {
+      expectedCost =
+        carrierCost + additionalCost > 0
+          ? carrierCost + additionalCost
+          : budgetCost;
+      comparedBillAmount = billAmount;
+      varianceAmount = Math.abs(comparedBillAmount - expectedCost);
+    }
 
     const bookingConfirmed =
       bill.job.carrierBookings.length > 0 || bill.job.budgetLines.length > 0;
@@ -151,11 +254,10 @@ export class ApMatchingService {
       bill.job.milestones.length > 0 ||
       bill.job.proofOfDeliveries.length > 0;
 
-    const varianceAmount = Math.abs(billAmount - expectedCost);
     const variancePercent =
       expectedCost > 0
         ? (varianceAmount / expectedCost) * 100
-        : billAmount === 0
+        : comparedBillAmount === 0
           ? 0
           : 100;
 
@@ -184,7 +286,7 @@ export class ApMatchingService {
     }
 
     const matchNotes = allMatched
-      ? `Three-way match passed (Expected: ${expectedCost.toFixed(2)}, Billed: ${billAmount.toFixed(2)}, Variance: ${varianceAmount.toFixed(2)})`
+      ? `Three-way match passed (Expected: ${expectedCost.toFixed(2)}, Billed: ${comparedBillAmount.toFixed(2)}, Variance: ${varianceAmount.toFixed(2)})`
       : reasons.join('; ');
 
     const updated = await this.persistMatchResult(
@@ -199,7 +301,7 @@ export class ApMatchingService {
       matchStatus: updated.matchStatus,
       matchNotes: updated.matchNotes,
       expectedCost,
-      billAmount,
+      billAmount: comparedBillAmount,
       varianceAmount,
       variancePercent,
       tolerance,

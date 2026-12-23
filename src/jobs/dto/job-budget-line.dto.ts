@@ -7,11 +7,29 @@ import {
   IsUUID,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 
 export class CreateJobBudgetLineDto {
   @IsUUID()
   chargeCodeId!: string;
+
+  @IsOptional()
+  @ValidateIf((_, value: unknown) => value !== null)
+  @IsUUID()
+  vendorId?: string | null;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @IsPositive()
+  quantity?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0)
+  unitRate?: number;
 
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 4 })
@@ -33,12 +51,35 @@ export class CreateJobBudgetLineDto {
   @IsNumber({ maxDecimalPlaces: 6 })
   @IsPositive()
   exchangeRateSnapshot?: number;
+
+  @IsOptional()
+  @ValidateIf((_, value: unknown) => value !== null)
+  @IsString()
+  @MaxLength(500)
+  notes?: string | null;
 }
 
 export class UpdateJobBudgetLineDto {
   @IsOptional()
   @IsUUID()
   chargeCodeId?: string;
+
+  @IsOptional()
+  @ValidateIf((_, value: unknown) => value !== null)
+  @IsUUID()
+  vendorId?: string | null;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @IsPositive()
+  quantity?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0)
+  unitRate?: number;
 
   @IsOptional()
   @Type(() => Number)
@@ -61,6 +102,12 @@ export class UpdateJobBudgetLineDto {
   @IsNumber({ maxDecimalPlaces: 6 })
   @IsPositive()
   exchangeRateSnapshot?: number;
+
+  @IsOptional()
+  @ValidateIf((_, value: unknown) => value !== null)
+  @IsString()
+  @MaxLength(500)
+  notes?: string | null;
 
   @IsOptional()
   @IsString()

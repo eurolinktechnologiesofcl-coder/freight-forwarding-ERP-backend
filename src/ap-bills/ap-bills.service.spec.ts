@@ -1042,5 +1042,1009 @@ describe('ApBillsService (Unit)', () => {
         ),
       ).rejects.toThrow(UnprocessableEntityException);
     });
+
+    it('allows INR 1,400 bill with manual rate 0.0036 without Master Data and without ap_bills.override_fx, yielding KWD 5.040', async () => {
+      const { tx, createMock, auditCreateMock } = makeFxTx({ hasOverridePerm: false });
+      const findRate = vi.fn().mockResolvedValue(null);
+
+      await makeFxService(tx, findRate).createDraft(
+        {
+          vendorId,
+          vendorInvoiceNumber: 'VINV-MANUAL-5HA',
+          invoiceDate: '2026-12-22',
+          currencyId: inrId,
+          exchangeRate: '0.0036',
+          lines: [
+            {
+              expenseAccountId,
+              description: 'Freight',
+              quantity: '1',
+              unitPrice: '1000',
+            },
+            {
+              expenseAccountId,
+              description: 'Documentation',
+              quantity: '1',
+              unitPrice: '200',
+            },
+            {
+              expenseAccountId,
+              description: 'Handling',
+              quantity: '1',
+              unitPrice: '200',
+            },
+          ],
+        },
+        actorId,
+      );
+
+      const createdData = createMock.mock.calls[0][0].data;
+      expect(createdData.fxRateSource).toBe('MANUAL');
+      expect(createdData.fxOriginalMasterRate).toBeNull();
+      expect(new Prisma.Decimal(createdData.exchangeRate).toFixed(6)).toBe('0.003600');
+      expect(new Prisma.Decimal(createdData.subtotalAmount).toFixed(2)).toBe('1400.00');
+      expect(new Prisma.Decimal(createdData.subtotalBase).toFixed(3)).toBe('5.040');
+      expect(new Prisma.Decimal(createdData.totalBase).toFixed(3)).toBe('5.040');
+
+      const overrideAudit = auditCreateMock.mock.calls.find(
+        (c) => c[0]?.data?.action === 'AP_BILL_FX_OVERRIDDEN',
+      );
+      expect(overrideAudit).toBeUndefined();
+    });
+
+    it('rejects zero or negative manual rate and rejects foreign-currency bill when neither manual nor master rate exists', async () => {
+      const { tx } = makeFxTx({ hasOverridePerm: false });
+      const findRate = vi.fn().mockResolvedValue(null);
+      const svc = makeFxService(tx, findRate);
+
+      await expect(
+        svc.createDraft(
+          {
+            vendorId,
+            vendorInvoiceNumber: 'VINV-ZERO',
+            invoiceDate: '2026-12-22',
+            currencyId: inrId,
+            exchangeRate: '0',
+            lines: [{ expenseAccountId, description: 'Freight', quantity: '1', unitPrice: '100' }],
+          },
+          actorId,
+        ),
+      ).rejects.toThrow(UnprocessableEntityException);
+
+      await expect(
+        svc.createDraft(
+          {
+            vendorId,
+            vendorInvoiceNumber: 'VINV-NEG',
+            invoiceDate: '2026-12-22',
+            currencyId: inrId,
+            exchangeRate: '-0.0036',
+            lines: [{ expenseAccountId, description: 'Freight', quantity: '1', unitPrice: '100' }],
+          },
+          actorId,
+        ),
+      ).rejects.toThrow(UnprocessableEntityException);
+
+      await expect(
+        svc.createDraft(
+          {
+            vendorId,
+            vendorInvoiceNumber: 'VINV-MISSING-FX',
+            invoiceDate: '2026-12-22',
+            currencyId: inrId,
+            lines: [{ expenseAccountId, description: 'Freight', quantity: '1', unitPrice: '100' }],
+          },
+          actorId,
+        ),
+      ).rejects.toThrow(UnprocessableEntityException);
+    });
+
+    it('uses KWD 3-decimal HALF_UP rounding on manual FX rate', async () => {
+      const { tx, createMock } = makeFxTx({ hasOverridePerm: false });
+      const findRate = vi.fn().mockResolvedValue(null);
+
+      await makeFxService(tx, findRate).createDraft(
+        {
+          vendorId,
+          vendorInvoiceNumber: 'VINV-ROUND',
+          invoiceDate: '2026-12-22',
+          currencyId: inrId,
+          exchangeRate: '0.003555',
+          lines: [
+            {
+              expenseAccountId,
+              description: 'Freight',
+              quantity: '1',
+              unitPrice: '100',
+            },
+          ],
+        },
+        actorId,
+      );
+
+      const createdData = createMock.mock.calls[0][0].data;
+      // 100 * 0.003555 = 0.3555 -> HALF_UP to 3 decimals = 0.356
+      expect(new Prisma.Decimal(createdData.subtotalBase).toFixed(3)).toBe('0.356');
+    });
+
+    it('allows user without ap_bills.override_fx to update DRAFT rate when no Master Data rate exists', async () => {
+      const { tx } = makeFxTx({ hasOverridePerm: false });
+      const billId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+      const origQueryRaw = tx.$queryRaw;
+      tx.$queryRaw = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+        const sql = strings.join(' ');
+        if (sql.includes('FROM ap_bills') && sql.includes('FOR UPDATE')) {
+          return [
+            {
+              id: billId,
+              vendor_id: vendorId,
+              vendor_invoice_number: 'VINV-UPD-FX',
+              normalized_invoice_key: 'VINVUPDFX',
+              invoice_date: new Date('2026-12-22T00:00:00.000Z'),
+              due_date: null,
+              currency_id: inrId,
+              base_currency_id: kwdId,
+              exchange_rate: new Prisma.Decimal('0.003600'),
+              fx_rate_source: 'MANUAL',
+              fx_original_master_rate: null,
+              fx_override_reason: null,
+              fx_overridden_by_id: null,
+              fx_overridden_at: null,
+              job_id: null,
+              status: 'DRAFT',
+            },
+          ];
+        }
+        return origQueryRaw(strings, ...values);
+      });
+      tx.apBill = {
+        ...tx.apBill,
+        findUnique: vi.fn().mockResolvedValue({
+          id: billId,
+          status: 'DRAFT',
+          currencyId: inrId,
+          vendorId,
+          jobId: null,
+          lines: [{ id: 'line-1', jobId: null, taxTypeId: null }],
+        }),
+        findUniqueOrThrow: vi.fn().mockResolvedValue({ id: billId }),
+        findFirst: vi.fn().mockResolvedValue(null),
+        update: vi.fn().mockResolvedValue({ id: billId }),
+      };
+      tx.apBillLine = {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            id: 'line-1',
+            lineNumber: 1,
+            chargeCodeId: null,
+            expenseAccountId,
+            jobId: null,
+            jobBudgetLineId: null,
+            description: 'Freight',
+            quantity: new Prisma.Decimal('1'),
+            unitPrice: new Prisma.Decimal('1400'),
+            taxTypeId: null,
+            taxPercentageSnapshot: null,
+            taxAccountId: null,
+            taxAmount: new Prisma.Decimal('0'),
+          },
+        ]),
+        update: vi.fn().mockResolvedValue({}),
+      };
+
+      const findRate = vi.fn().mockResolvedValue(null);
+      await makeFxService(tx, findRate).updateDraft(
+        billId,
+        { exchangeRate: '0.0040' },
+        actorId,
+      );
+
+      const updateCall = tx.apBill.update.mock.calls[0][0].data;
+      expect(updateCall.fxRateSource).toBe('MANUAL');
+      expect(new Prisma.Decimal(updateCall.exchangeRate).toFixed(6)).toBe('0.004000');
+      expect(new Prisma.Decimal(updateCall.subtotalBase).toFixed(3)).toBe('5.600');
+    });
+  });
+
+  describe('Planned Job Budget Cost Allocation & Import (Phase 4)', () => {
+    const budgetLine1Id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1';
+    const budgetLine2Id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2';
+    const ccId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
+    function makeBudgetTx(params?: {
+      budgetRows?: Array<{
+        id: string;
+        job_id: string;
+        charge_code_id: string;
+        vendor_id: string | null;
+        currency_id: string;
+        budget_cost: string;
+        approval_status: string;
+        deleted_at: Date | null;
+      }>;
+      existingAllocations?: Array<{
+        jobBudgetLineId: string | null;
+        lineAmount: string;
+        bill: { status: string };
+      }>;
+    }) {
+      const { tx } = buildTxMock();
+      const baseQueryRaw = tx.$queryRaw;
+      tx.$queryRaw = vi.fn().mockImplementation(async (strings: TemplateStringsArray) => {
+        const sql = strings.join(' ');
+        if (sql.includes('FROM job_budget_lines')) {
+          return (
+            params?.budgetRows ?? [
+              {
+                id: budgetLine1Id,
+                job_id: job1Id,
+                charge_code_id: ccId,
+                vendor_id: vendorId,
+                currency_id: currencyId,
+                budget_cost: '1000.0000',
+                approval_status: 'APPROVED',
+                deleted_at: null,
+              },
+            ]
+          );
+        }
+        return baseQueryRaw(strings);
+      });
+      (tx as Record<string, unknown>).apBillLine = {
+        findMany: vi.fn().mockResolvedValue(params?.existingAllocations ?? []),
+      };
+      return tx;
+    }
+
+    it('getEligibleJobCosts computes reserved, posted, and remaining amounts while releasing REJECTED/REVERSED', async () => {
+      const prisma = {
+        job: {
+          findUnique: vi.fn().mockResolvedValue({
+            id: job1Id,
+            jobNo: 'JOB-202612-00058',
+            isReadOnly: false,
+            closureStatus: JobClosureStatus.OPEN,
+          }),
+        },
+        jobBudgetLine: {
+          findMany: vi.fn().mockResolvedValue([
+            {
+              id: budgetLine1Id,
+              jobId: job1Id,
+              chargeCodeId: ccId,
+              vendorId,
+              currencyId,
+              quantity: new Prisma.Decimal('1'),
+              unitRate: new Prisma.Decimal('1000'),
+              budgetCost: new Prisma.Decimal('1000'),
+              notes: 'Ocean Freight',
+              job: { id: job1Id, jobNo: 'JOB-202612-00058', closureStatus: 'OPEN', isReadOnly: false },
+              chargeCode: { id: ccId, code: 'FRT', name: 'Freight', costAccountId: expenseAccountId },
+              vendor: { id: vendorId, code: 'VEN-A', name: 'Carrier A' },
+              currency: { id: currencyId, code: 'INR', name: 'Indian Rupee', decimalPlaces: 2 },
+              apBillLines: [
+                { lineAmount: '250', bill: { status: 'DRAFT' } },
+                { lineAmount: '350', bill: { status: 'POSTED' } },
+                { lineAmount: '400', bill: { status: 'REJECTED' } },
+                { lineAmount: '100', bill: { status: 'REVERSED' } },
+              ],
+            },
+          ]),
+        },
+      };
+
+      const service = new ApBillsService(
+        prisma as unknown as PrismaService,
+        { submitTargetApproval: vi.fn() } as unknown as ApprovalsService,
+        { createSystemJournal: vi.fn() } as unknown as JournalsService,
+        { readAndSnapshotJournalWorkflowPolicy: vi.fn() } as unknown as ApprovalWorkflowPolicyService,
+      );
+
+      const res = await service.getEligibleJobCosts({
+        jobId: job1Id,
+        vendorId,
+        currencyId,
+      });
+
+      expect(res.data).toHaveLength(1);
+      expect(res.data[0].plannedCost).toBe('1000.00');
+      expect(res.data[0].reservedAmount).toBe('250.00');
+      expect(res.data[0].postedAmount).toBe('350.00');
+      expect(res.data[0].remainingAmount).toBe('400.00');
+    });
+
+    it('supports partial invoicing (600 then 400) and multiple planned lines on one bill with FOR UPDATE lock', async () => {
+      const tx = makeBudgetTx({
+        budgetRows: [
+          {
+            id: budgetLine1Id,
+            job_id: job1Id,
+            charge_code_id: ccId,
+            vendor_id: vendorId,
+            currency_id: currencyId,
+            budget_cost: '1000.0000',
+            approval_status: 'APPROVED',
+            deleted_at: null,
+          },
+          {
+            id: budgetLine2Id,
+            job_id: job1Id,
+            charge_code_id: ccId,
+            vendor_id: vendorId,
+            currency_id: currencyId,
+            budget_cost: '200.0000',
+            approval_status: 'APPROVED',
+            deleted_at: null,
+          },
+        ],
+        existingAllocations: [
+          { jobBudgetLineId: budgetLine1Id, lineAmount: '600.00', bill: { status: 'POSTED' } },
+        ],
+      });
+
+      const prisma = {
+        $transaction: vi.fn((cb: (client: typeof tx) => unknown) => cb(tx)),
+      };
+      const service = new ApBillsService(
+        prisma as unknown as PrismaService,
+        { submitTargetApproval: vi.fn() } as unknown as ApprovalsService,
+        { createSystemJournal: vi.fn() } as unknown as JournalsService,
+        { readAndSnapshotJournalWorkflowPolicy: vi.fn() } as unknown as ApprovalWorkflowPolicyService,
+      );
+
+      await service.createDraft(
+        {
+          vendorId,
+          vendorInvoiceNumber: 'INV-PART-2',
+          invoiceDate: '2026-12-22',
+          currencyId,
+          exchangeRate: '1',
+          jobId: job1Id,
+          lines: [
+            {
+              jobBudgetLineId: budgetLine1Id,
+              expenseAccountId,
+              description: 'Remaining FRT',
+              quantity: '1',
+              unitPrice: '400',
+            },
+            {
+              jobBudgetLineId: budgetLine2Id,
+              expenseAccountId,
+              description: 'DOC',
+              quantity: '1',
+              unitPrice: '200',
+            },
+          ],
+        },
+        actorId,
+      );
+
+      const lockCall = tx.$queryRaw.mock.calls.find((c) =>
+        (c[0] as TemplateStringsArray).join(' ').includes('FROM job_budget_lines'),
+      );
+      expect(lockCall).toBeDefined();
+      expect((lockCall![0] as TemplateStringsArray).join(' ')).toContain('FOR UPDATE');
+    });
+
+    it('blocks duplicate allocation and over-allocation with ConflictException', async () => {
+      const tx = makeBudgetTx({
+        existingAllocations: [
+          { jobBudgetLineId: budgetLine1Id, lineAmount: '600.00', bill: { status: 'DRAFT' } },
+        ],
+      });
+      const prisma = {
+        $transaction: vi.fn((cb: (client: typeof tx) => unknown) => cb(tx)),
+      };
+      const service = new ApBillsService(
+        prisma as unknown as PrismaService,
+        { submitTargetApproval: vi.fn() } as unknown as ApprovalsService,
+        { createSystemJournal: vi.fn() } as unknown as JournalsService,
+        { readAndSnapshotJournalWorkflowPolicy: vi.fn() } as unknown as ApprovalWorkflowPolicyService,
+      );
+
+      await expect(
+        service.createDraft(
+          {
+            vendorId,
+            vendorInvoiceNumber: 'INV-OVER-1',
+            invoiceDate: '2026-12-22',
+            currencyId,
+            exchangeRate: '1',
+            jobId: job1Id,
+            lines: [
+              {
+                jobBudgetLineId: budgetLine1Id,
+                expenseAccountId,
+                description: 'Over-allocated FRT',
+                quantity: '1',
+                unitPrice: '500',
+              },
+            ],
+          },
+          actorId,
+        ),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it.each([
+      [
+        'vendor mismatch',
+        { vendor_id: 'other-vendor-id' },
+        job1Id,
+        'vendor does not match',
+      ],
+      [
+        'currency mismatch',
+        { currency_id: baseCurrencyId },
+        job1Id,
+        'currency does not match',
+      ],
+      [
+        'wrong job',
+        { job_id: job2Id },
+        job1Id,
+        'does not belong to the selected Job',
+      ],
+      [
+        'unapproved budget line',
+        { approval_status: 'DRAFT' },
+        job1Id,
+        'must be APPROVED before AP import',
+      ],
+      [
+        'deleted budget line',
+        { deleted_at: new Date() },
+        job1Id,
+        'not found or deleted',
+      ],
+    ])(
+      'rejects %s',
+      async (_label, rowOverride, headerJobId, expectedMsg) => {
+        const tx = makeBudgetTx({
+          budgetRows: [
+            {
+              id: budgetLine1Id,
+              job_id: job1Id,
+              charge_code_id: ccId,
+              vendor_id: vendorId,
+              currency_id: currencyId,
+              budget_cost: '1000.0000',
+              approval_status: 'APPROVED',
+              deleted_at: null,
+              ...rowOverride,
+            },
+          ],
+        });
+        const prisma = {
+          $transaction: vi.fn((cb: (client: typeof tx) => unknown) => cb(tx)),
+        };
+        const service = new ApBillsService(
+          prisma as unknown as PrismaService,
+          { submitTargetApproval: vi.fn() } as unknown as ApprovalsService,
+          { createSystemJournal: vi.fn() } as unknown as JournalsService,
+          { readAndSnapshotJournalWorkflowPolicy: vi.fn() } as unknown as ApprovalWorkflowPolicyService,
+        );
+
+        await expect(
+          service.createDraft(
+            {
+              vendorId,
+              vendorInvoiceNumber: 'INV-ERR-1',
+              invoiceDate: '2026-12-22',
+              currencyId,
+              exchangeRate: '1',
+              jobId: headerJobId,
+              lines: [
+                {
+                  jobBudgetLineId: budgetLine1Id,
+                  expenseAccountId,
+                  description: 'Invalid line',
+                  quantity: '1',
+                  unitPrice: '100',
+                },
+              ],
+            },
+            actorId,
+          ),
+        ).rejects.toThrow(expectedMsg);
+      },
+    );
+
+    it('updateDraft validates before persisting lines and handles increasing/decreasing allocations', async () => {
+      const { tx } = buildTxMock();
+      const baseQueryRaw = tx.$queryRaw;
+      const lineUpdateMock = vi.fn().mockResolvedValue({});
+      const billUpdateMock = vi.fn().mockResolvedValue({ id: 'bill-upd-1', status: 'DRAFT' });
+
+      tx.$queryRaw = vi.fn().mockImplementation(async (strings: TemplateStringsArray) => {
+        const sql = strings.join(' ');
+        if (sql.includes('FROM ap_bills')) {
+          return [
+            {
+              id: 'bill-upd-1',
+              vendor_id: vendorId,
+              vendor_invoice_number: 'VINV-UPD-1',
+              normalized_invoice_key: 'VINV-UPD-1',
+              invoice_date: new Date('2026-12-22'),
+              due_date: null,
+              currency_id: currencyId,
+              base_currency_id: baseCurrencyId,
+              exchange_rate: '1',
+              fx_rate_source: 'SAME_CURRENCY',
+              fx_original_master_rate: null,
+              fx_override_reason: null,
+              fx_overridden_by_id: null,
+              fx_overridden_at: null,
+              job_id: job1Id,
+              status: 'DRAFT',
+              notes: null,
+            },
+          ];
+        }
+        if (sql.includes('FROM job_budget_lines')) {
+          return [
+            {
+              id: budgetLine1Id,
+              job_id: job1Id,
+              charge_code_id: ccId,
+              vendor_id: vendorId,
+              currency_id: currencyId,
+              budget_cost: '1000.0000',
+              approval_status: 'APPROVED',
+              deleted_at: null,
+            },
+          ];
+        }
+        return baseQueryRaw(strings);
+      });
+
+      (tx as Record<string, unknown>).apBill = {
+        findUnique: vi.fn().mockResolvedValue({
+          id: 'bill-upd-1',
+          vendorId,
+          currencyId,
+          invoiceDate: new Date('2026-12-22'),
+          jobId: job1Id,
+          lines: [{ id: 'l-1', taxTypeId: null }],
+        }),
+        findFirst: vi.fn().mockResolvedValue(null),
+        update: billUpdateMock,
+      };
+      (tx as Record<string, unknown>).apBillLine = {
+        findMany: vi
+          .fn()
+          // First call: existing lines of bill-upd-1
+          .mockResolvedValueOnce([
+            {
+              id: 'l-1',
+              jobId: job1Id,
+              jobBudgetLineId: budgetLine1Id,
+              quantity: new Prisma.Decimal('1'),
+              unitPrice: new Prisma.Decimal('600'),
+              taxTypeId: null,
+              taxPercentageSnapshot: null,
+              taxAmount: new Prisma.Decimal('0'),
+            },
+          ])
+          // Second call: other bills holding 600 -> only 400 remaining, so 600 on bill-upd-1 fails!
+          .mockResolvedValueOnce([
+            { jobBudgetLineId: budgetLine1Id, lineAmount: '600', bill: { status: 'POSTED' } },
+          ]),
+        update: lineUpdateMock,
+      };
+
+      const prisma = {
+        $transaction: vi.fn((cb: (client: typeof tx) => unknown) => cb(tx)),
+      };
+      const service = new ApBillsService(
+        prisma as unknown as PrismaService,
+        { submitTargetApproval: vi.fn() } as unknown as ApprovalsService,
+        { createSystemJournal: vi.fn() } as unknown as JournalsService,
+        { readAndSnapshotJournalWorkflowPolicy: vi.fn() } as unknown as ApprovalWorkflowPolicyService,
+      );
+
+      // Should fail BEFORE persisting any apBillLine.update or apBill.update
+      await expect(
+        service.updateDraft('bill-upd-1', { notes: 'Trigger check' }, actorId),
+      ).rejects.toThrow(ConflictException);
+      expect(lineUpdateMock).not.toHaveBeenCalled();
+      expect(billUpdateMock).not.toHaveBeenCalled();
+    });
+
+    it('updateLine changes or removes jobBudgetLineId and deleteLine releases allocation', async () => {
+      const { tx } = buildTxMock();
+      const baseQueryRaw = tx.$queryRaw;
+      const lineUpdateMock = vi.fn().mockResolvedValue({});
+      const lineDeleteMock = vi.fn().mockResolvedValue({});
+      const billUpdateMock = vi.fn().mockResolvedValue({ id: 'bill-ul-1', status: 'DRAFT' });
+
+      tx.$queryRaw = vi.fn().mockImplementation(async (strings: TemplateStringsArray) => {
+        const sql = strings.join(' ');
+        if (sql.includes('FROM ap_bills')) {
+          return [
+            {
+              id: 'bill-ul-1',
+              vendor_id: vendorId,
+              currency_id: currencyId,
+              base_currency_id: baseCurrencyId,
+              exchange_rate: '1',
+              job_id: job1Id,
+              status: 'DRAFT',
+            },
+          ];
+        }
+        if (sql.includes('FROM job_budget_lines')) {
+          return [
+            {
+              id: budgetLine2Id,
+              job_id: job1Id,
+              charge_code_id: ccId,
+              vendor_id: vendorId,
+              currency_id: currencyId,
+              budget_cost: '500.0000',
+              approval_status: 'APPROVED',
+              deleted_at: null,
+            },
+          ];
+        }
+        return baseQueryRaw(strings);
+      });
+
+      const existingLinesMock = [
+        {
+          id: 'l-1',
+          lineNumber: 1,
+          chargeCodeId: null,
+          expenseAccountId,
+          jobId: job1Id,
+          jobBudgetLineId: budgetLine1Id,
+          description: 'Freight',
+          quantity: new Prisma.Decimal('1'),
+          unitPrice: new Prisma.Decimal('600'),
+          lineAmount: new Prisma.Decimal('600'),
+          lineBase: new Prisma.Decimal('600'),
+          taxTypeId: null,
+          taxPercentageSnapshot: null,
+          taxAccountId: null,
+          taxAmount: new Prisma.Decimal('0'),
+          taxBase: new Prisma.Decimal('0'),
+        },
+        {
+          id: 'l-2',
+          lineNumber: 2,
+          chargeCodeId: null,
+          expenseAccountId,
+          jobId: job1Id,
+          jobBudgetLineId: null,
+          description: 'Handling',
+          quantity: new Prisma.Decimal('1'),
+          unitPrice: new Prisma.Decimal('100'),
+          lineAmount: new Prisma.Decimal('100'),
+          lineBase: new Prisma.Decimal('100'),
+          taxTypeId: null,
+          taxPercentageSnapshot: null,
+          taxAccountId: null,
+          taxAmount: new Prisma.Decimal('0'),
+          taxBase: new Prisma.Decimal('0'),
+        },
+      ];
+
+      (tx as Record<string, unknown>).apBill = {
+        findUnique: vi.fn().mockResolvedValue({
+          id: 'bill-ul-1',
+          currencyId,
+          jobId: job1Id,
+          lines: [{ id: 'l-1', taxTypeId: null, chargeCodeId: null }],
+        }),
+        update: billUpdateMock,
+      };
+      (tx as Record<string, unknown>).apBillLine = {
+        findMany: vi
+          .fn()
+          .mockResolvedValueOnce(existingLinesMock) // updateLine existing lines
+          .mockResolvedValueOnce([]) // lockAndValidateJobBudgetAllocations other bills
+          .mockResolvedValueOnce(existingLinesMock) // second updateLine (remove)
+          .mockResolvedValueOnce(existingLinesMock), // deleteLine existing lines
+        update: lineUpdateMock,
+        delete: lineDeleteMock,
+      };
+
+      const prisma = {
+        $transaction: vi.fn((cb: (client: typeof tx) => unknown) => cb(tx)),
+      };
+      const service = new ApBillsService(
+        prisma as unknown as PrismaService,
+        { submitTargetApproval: vi.fn() } as unknown as ApprovalsService,
+        { createSystemJournal: vi.fn() } as unknown as JournalsService,
+        { readAndSnapshotJournalWorkflowPolicy: vi.fn() } as unknown as ApprovalWorkflowPolicyService,
+      );
+
+      // 1. Change jobBudgetLineId to budgetLine2Id
+      await service.updateLine(
+        'bill-ul-1',
+        'l-1',
+        { jobBudgetLineId: budgetLine2Id, unitPrice: '400' },
+        actorId,
+      );
+      expect(lineUpdateMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'l-1' },
+          data: expect.objectContaining({ jobBudgetLineId: budgetLine2Id }),
+        }),
+      );
+
+      // 2. Remove jobBudgetLineId (set null)
+      await service.updateLine(
+        'bill-ul-1',
+        'l-1',
+        { jobBudgetLineId: null },
+        actorId,
+      );
+      expect(lineUpdateMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: { id: 'l-1' },
+          data: expect.objectContaining({ jobBudgetLineId: null }),
+        }),
+      );
+
+      // 3. deleteLine removes the line
+      await service.deleteLine('bill-ul-1', 'l-1', actorId);
+      expect(lineDeleteMock).toHaveBeenCalledWith({ where: { id: 'l-1' } });
+    });
+
+    it('blocks multiple lines in one bill referencing same planned line when total exceeds remaining', async () => {
+      const tx = makeBudgetTx();
+      const prisma = {
+        $transaction: vi.fn((cb: (client: typeof tx) => unknown) => cb(tx)),
+      };
+      const service = new ApBillsService(
+        prisma as unknown as PrismaService,
+        { submitTargetApproval: vi.fn() } as unknown as ApprovalsService,
+        { createSystemJournal: vi.fn() } as unknown as JournalsService,
+        { readAndSnapshotJournalWorkflowPolicy: vi.fn() } as unknown as ApprovalWorkflowPolicyService,
+      );
+
+      await expect(
+        service.createDraft(
+          {
+            vendorId,
+            vendorInvoiceNumber: 'INV-SAME-BL-OVER',
+            invoiceDate: '2026-12-22',
+            currencyId,
+            exchangeRate: '1',
+            jobId: job1Id,
+            lines: [
+              {
+                jobBudgetLineId: budgetLine1Id,
+                expenseAccountId,
+                description: 'Part 1',
+                quantity: '1',
+                unitPrice: '600',
+              },
+              {
+                jobBudgetLineId: budgetLine1Id,
+                expenseAccountId,
+                description: 'Part 2',
+                quantity: '1',
+                unitPrice: '500',
+              },
+            ],
+          },
+          actorId,
+        ),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('releases VOIDED and REVERSED allocations in createDraft, while rejected bill returned to DRAFT retains reservation', async () => {
+      // 1. VOIDED + REVERSED release full 1,000
+      const txReleased = makeBudgetTx({
+        existingAllocations: [
+          { jobBudgetLineId: budgetLine1Id, lineAmount: '1000.00', bill: { status: 'VOIDED' } },
+          { jobBudgetLineId: budgetLine1Id, lineAmount: '1000.00', bill: { status: 'REVERSED' } },
+        ],
+      });
+      const service1 = new ApBillsService(
+        { $transaction: vi.fn((cb: (c: typeof txReleased) => unknown) => cb(txReleased)) } as unknown as PrismaService,
+        { submitTargetApproval: vi.fn() } as unknown as ApprovalsService,
+        { createSystemJournal: vi.fn() } as unknown as JournalsService,
+        { readAndSnapshotJournalWorkflowPolicy: vi.fn() } as unknown as ApprovalWorkflowPolicyService,
+      );
+
+      await expect(
+        service1.createDraft(
+          {
+            vendorId,
+            vendorInvoiceNumber: 'INV-REL-OK',
+            invoiceDate: '2026-12-22',
+            currencyId,
+            exchangeRate: '1',
+            jobId: job1Id,
+            lines: [
+              {
+                jobBudgetLineId: budgetLine1Id,
+                expenseAccountId,
+                description: 'Full re-bill',
+                quantity: '1',
+                unitPrice: '1000',
+              },
+            ],
+          },
+          actorId,
+        ),
+      ).resolves.toBeDefined();
+
+      // 2. Rejected bill returned to DRAFT retains reservation -> blocks second bill
+      const txDraftHeld = makeBudgetTx({
+        existingAllocations: [
+          { jobBudgetLineId: budgetLine1Id, lineAmount: '1000.00', bill: { status: 'DRAFT' } },
+        ],
+      });
+      const service2 = new ApBillsService(
+        { $transaction: vi.fn((cb: (c: typeof txDraftHeld) => unknown) => cb(txDraftHeld)) } as unknown as PrismaService,
+        { submitTargetApproval: vi.fn() } as unknown as ApprovalsService,
+        { createSystemJournal: vi.fn() } as unknown as JournalsService,
+        { readAndSnapshotJournalWorkflowPolicy: vi.fn() } as unknown as ApprovalWorkflowPolicyService,
+      );
+
+      await expect(
+        service2.createDraft(
+          {
+            vendorId,
+            vendorInvoiceNumber: 'INV-DRAFT-HELD',
+            invoiceDate: '2026-12-22',
+            currencyId,
+            exchangeRate: '1',
+            jobId: job1Id,
+            lines: [
+              {
+                jobBudgetLineId: budgetLine1Id,
+                expenseAccountId,
+                description: 'Blocked by rejected DRAFT',
+                quantity: '1',
+                unitPrice: '100',
+              },
+            ],
+          },
+          actorId,
+        ),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('failed submitDraft leaves no inconsistent bill or allocation state', async () => {
+      const tx = makeBudgetTx();
+      (tx as Record<string, unknown>).apBill = {
+        findUnique: vi.fn().mockResolvedValue({
+          id: 'bill-sub-fail',
+          vendorId,
+          currencyId,
+          jobId: job1Id,
+          lines: [
+            {
+              jobBudgetLineId: budgetLine1Id,
+              jobId: job1Id,
+              lineAmount: new Prisma.Decimal('600'),
+            },
+          ],
+        }),
+        update: vi.fn(),
+      };
+
+      const prisma = {
+        $transaction: vi.fn((cb: (client: typeof tx) => unknown) => cb(tx)),
+      };
+      const approvalsMock = {
+        submitTargetApproval: vi
+          .fn()
+          .mockRejectedValue(new UnprocessableEntityException('No active approval policy')),
+      };
+
+      const service = new ApBillsService(
+        prisma as unknown as PrismaService,
+        approvalsMock as unknown as ApprovalsService,
+        { createSystemJournal: vi.fn() } as unknown as JournalsService,
+        { readAndSnapshotJournalWorkflowPolicy: vi.fn() } as unknown as ApprovalWorkflowPolicyService,
+      );
+
+      await expect(service.submitDraft('bill-sub-fail', actorId)).rejects.toThrow(
+        UnprocessableEntityException,
+      );
+      expect((tx.apBill as { update: ReturnType<typeof vi.fn> }).update).not.toHaveBeenCalled();
+    });
+
+    it('voidDraft voids a DRAFT bill, writes AP_BILL_VOIDED audit, and blocks void/edit on VOIDED or POSTED bills', async () => {
+      const { tx } = buildTxMock();
+      const baseQueryRaw = tx.$queryRaw;
+      const billUpdateMock = vi.fn().mockResolvedValue({
+        id: 'bill-void-1',
+        vendorId,
+        vendorInvoiceNumber: 'VINV-VOID-1',
+        status: 'VOIDED',
+      });
+      const auditCreateMock = vi.fn().mockResolvedValue({});
+
+      let currentStatus = 'DRAFT';
+      tx.$queryRaw = vi.fn().mockImplementation(async (strings: TemplateStringsArray) => {
+        const sql = strings.join(' ');
+        if (sql.includes('FROM ap_bills')) {
+          return [
+            {
+              id: 'bill-void-1',
+              vendor_id: vendorId,
+              vendor_invoice_number: 'VINV-VOID-1',
+              normalized_invoice_key: 'VINV-VOID-1',
+              invoice_date: new Date('2026-12-22'),
+              due_date: null,
+              currency_id: currencyId,
+              base_currency_id: baseCurrencyId,
+              exchange_rate: '1',
+              job_id: job1Id,
+              status: currentStatus,
+              notes: null,
+            },
+          ];
+        }
+        return baseQueryRaw(strings);
+      });
+      (tx as Record<string, unknown>).apBill = {
+        findUnique: vi.fn().mockResolvedValue({
+          id: 'bill-void-1',
+          vendorId,
+          currencyId,
+          invoiceDate: new Date('2026-12-22'),
+          jobId: job1Id,
+          lines: [],
+        }),
+        update: billUpdateMock,
+      };
+      (tx as Record<string, unknown>).auditLog = { create: auditCreateMock };
+
+      const prisma = {
+        $transaction: vi.fn((cb: (client: typeof tx) => unknown) => cb(tx)),
+      };
+      const service = new ApBillsService(
+        prisma as unknown as PrismaService,
+        { submitTargetApproval: vi.fn() } as unknown as ApprovalsService,
+        { createSystemJournal: vi.fn() } as unknown as JournalsService,
+        { readAndSnapshotJournalWorkflowPolicy: vi.fn() } as unknown as ApprovalWorkflowPolicyService,
+      );
+
+      // 1. Successful DRAFT void
+      const voided = await service.voidDraft(
+        'bill-void-1',
+        { reason: 'Abandoned draft' },
+        actorId,
+      );
+      expect(voided.status).toBe('VOIDED');
+      expect(billUpdateMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'bill-void-1' },
+          data: { status: 'VOIDED', updatedById: actorId },
+        }),
+      );
+      expect(auditCreateMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            action: 'AP_BILL_VOIDED',
+            userId: actorId,
+          }),
+        }),
+      );
+
+      // 2. Editing or voiding a VOIDED bill is rejected
+      currentStatus = 'VOIDED';
+      await expect(
+        service.updateDraft('bill-void-1', { notes: 'Edit after void' }, actorId),
+      ).rejects.toThrow(ConflictException);
+      await expect(
+        service.voidDraft('bill-void-1', { reason: 'Void again' }, actorId),
+      ).rejects.toThrow(ConflictException);
+
+      // 3. Attempting to void a POSTED bill is rejected
+      currentStatus = 'POSTED';
+      await expect(
+        service.voidDraft('bill-void-1', { reason: 'Try void posted' }, actorId),
+      ).rejects.toThrow(ConflictException);
+    });
   });
 });

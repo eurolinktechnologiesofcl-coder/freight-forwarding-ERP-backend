@@ -6,6 +6,7 @@ import {
   IsString,
   IsUUID,
   MaxLength,
+  ValidateIf,
 } from 'class-validator';
 
 export class CreateApBillLineDto {
@@ -20,6 +21,11 @@ export class CreateApBillLineDto {
   @IsOptional()
   @IsUUID()
   jobId?: string;
+
+  @IsOptional()
+  @ValidateIf((_, value: unknown) => value !== null)
+  @IsUUID()
+  jobBudgetLineId?: string | null;
 
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() : value,
@@ -56,6 +62,11 @@ export class UpdateApBillLineDto {
   @IsOptional()
   @IsUUID()
   jobId?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_, value: unknown) => value !== null)
+  @IsUUID()
+  jobBudgetLineId?: string | null;
 
   @IsOptional()
   @Transform(({ value }: { value: unknown }) =>

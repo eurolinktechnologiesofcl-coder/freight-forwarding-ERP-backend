@@ -29,8 +29,10 @@ import type {
 } from './dto/ap-bill-line-input.dto.js';
 import type { CreateApBillDto } from './dto/create-ap-bill.dto.js';
 import type { ListApBillsDto } from './dto/list-ap-bills.dto.js';
+import { lockAndValidateJobBudgetAllocations } from './ap-job-budget-allocation.util.js';
 import type { PostApBillDto } from './dto/post-ap-bill.dto.js';
 import type { UpdateApBillDto } from './dto/update-ap-bill.dto.js';
+import type { VoidApBillDto } from './dto/void-ap-bill.dto.js';
 
 interface LockedAccountingConfigRow {
   id: string;
@@ -103,6 +105,7 @@ interface PreparedLineData {
   chargeCodeId: string | null;
   expenseAccountId: string;
   jobId: string | null;
+  jobBudgetLineId: string | null;
   description: string;
   quantity: Prisma.Decimal;
   unitPrice: Prisma.Decimal;
@@ -128,6 +131,15 @@ const AP_BILL_INCLUDE = {
       taxType: { select: { id: true, code: true, name: true, percentage: true } },
       taxAccount: { select: { id: true, accountCode: true, name: true } },
       job: { select: { id: true, jobNo: true } },
+      jobBudgetLine: {
+        select: {
+          id: true,
+          chargeCodeId: true,
+          vendorId: true,
+          currencyId: true,
+          budgetCost: true,
+        },
+      },
     },
   },
 } satisfies Prisma.ApBillInclude;
@@ -194,12 +206,176 @@ export class ApBillsService {
     });
   }
 
+  async getEligibleJobCosts(params: {
+    jobId: string;
+    vendorId: string;
+    currencyId?: string;
+  }) {
+    const job = await this.prisma.job.findUnique({
+      where: { id: params.jobId },
+      select: {
+        id: true,
+        jobNo: true,
+        isReadOnly: true,
+        closureStatus: true,
+      },
+    });
+    if (!job) {
+      throw new NotFoundException(`Job ${params.jobId} not found`);
+    }
+
+    const lines = await this.prisma.jobBudgetLine.findMany({
+      where: {
+        jobId: params.jobId,
+        vendorId: params.vendorId,
+        approvalStatus: 'APPROVED',
+        deletedAt: null,
+        budgetCost: { gt: 0 },
+        ...(params.currencyId ? { currencyId: params.currencyId } : {}),
+      },
+      orderBy: { createdAt: 'asc' },
+      select: {
+        id: true,
+        jobId: true,
+        chargeCodeId: true,
+        vendorId: true,
+        currencyId: true,
+        quantity: true,
+        unitRate: true,
+        budgetCost: true,
+        notes: true,
+        job: {
+          select: {
+            id: true,
+            jobNo: true,
+            closureStatus: true,
+            isReadOnly: true,
+          },
+        },
+        chargeCode: {
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            costAccountId: true,
+          },
+        },
+        vendor: {
+          select: {
+            id: true,
+            code: true,
+            name: true,
+          },
+        },
+        currency: {
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            decimalPlaces: true,
+          },
+        },
+        apBillLines: {
+          select: {
+            lineAmount: true,
+            bill: { select: { status: true } },
+          },
+        },
+      },
+    });
+
+    const items = [];
+    for (const line of lines) {
+      const scale = Math.min(line.currency.decimalPlaces ?? 2, 4);
+      const plannedCost = new Prisma.Decimal(line.budgetCost);
+      let reservedAmount = new Prisma.Decimal(0);
+      let postedAmount = new Prisma.Decimal(0);
+
+      for (const abl of line.apBillLines) {
+        const amt = new Prisma.Decimal(abl.lineAmount);
+        if (abl.bill.status === ApBillStatus.POSTED) {
+          postedAmount = postedAmount.add(amt);
+        } else if (
+          abl.bill.status === ApBillStatus.DRAFT ||
+          abl.bill.status === ApBillStatus.PENDING_APPROVAL ||
+          abl.bill.status === ApBillStatus.APPROVED
+        ) {
+          reservedAmount = reservedAmount.add(amt);
+        }
+      }
+
+      const remainingRaw = plannedCost.sub(reservedAmount).sub(postedAmount);
+      const remainingAmount = remainingRaw.gt(0)
+        ? remainingRaw.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP)
+        : new Prisma.Decimal(0);
+
+      if (remainingAmount.lte(0)) {
+        continue;
+      }
+
+      items.push({
+        id: line.id,
+        jobId: line.jobId,
+        job: line.job,
+        chargeCodeId: line.chargeCodeId,
+        chargeCode: line.chargeCode,
+        vendorId: line.vendorId,
+        vendor: line.vendor,
+        currencyId: line.currencyId,
+        currency: line.currency,
+        quantity: line.quantity.toFixed(4),
+        unitRate: line.unitRate.toFixed(4),
+        plannedCost: plannedCost.toFixed(scale),
+        reservedAmount: reservedAmount.toFixed(scale),
+        postedAmount: postedAmount.toFixed(scale),
+        remainingAmount: remainingAmount.toFixed(scale),
+        notes: line.notes,
+      });
+    }
+
+    return { data: items };
+  }
+
   async submitDraft(id: string, actorId: string) {
     return this.approvalsService.submitTargetApproval(
       ApprovalEntityType.AP_BILL,
       id,
       actorId,
     );
+  }
+
+  async voidDraft(
+    id: string,
+    dto: VoidApBillDto | undefined,
+    actorId: string,
+  ) {
+    const reason = dto?.reason?.trim() ? dto.reason.trim() : null;
+
+    return this.prisma.$transaction(async (tx) => {
+      const bill = await this.lockDraftBillForUpdate(tx, id);
+      const voidedAt = new Date();
+
+      const updated = await tx.apBill.update({
+        where: { id: bill.id },
+        data: {
+          status: ApBillStatus.VOIDED,
+          updatedById: actorId,
+        },
+        include: AP_BILL_INCLUDE,
+      });
+
+      await this.writeAuditLog(tx, actorId, 'AP_BILL_VOIDED', {
+        apBillId: updated.id,
+        vendorId: updated.vendorId,
+        vendorInvoiceNumber: updated.vendorInvoiceNumber,
+        previousStatus: bill.status,
+        resultingStatus: ApBillStatus.VOIDED,
+        reason,
+        voidedAt: voidedAt.toISOString(),
+      });
+
+      return updated;
+    });
   }
 
   async postBill(id: string, dto: PostApBillDto, actorId: string) {
@@ -654,6 +830,13 @@ export class ApBillsService {
           lockedChargeCodeMap,
         });
 
+        await lockAndValidateJobBudgetAllocations(tx, {
+          vendorId: dto.vendorId,
+          currencyId: dto.currencyId,
+          headerJobId,
+          lines: preparedLines,
+        });
+
         const totals = this.computeHeaderTotals(
           preparedLines,
           exchangeRate,
@@ -959,6 +1142,18 @@ export class ApBillsService {
           };
         });
 
+        await lockAndValidateJobBudgetAllocations(tx, {
+          vendorId: nextVendorId,
+          currencyId: nextCurrencyId,
+          headerJobId: nextHeaderJobId,
+          lines: existingLines.map((l, idx) => ({
+            jobBudgetLineId: l.jobBudgetLineId ?? null,
+            jobId: l.jobId,
+            lineAmount: updatedLines[idx].lineAmount,
+          })),
+          excludeBillId: id,
+        });
+
         for (const l of updatedLines) {
           await tx.apBillLine.update({
             where: { id: l.id },
@@ -1103,6 +1298,21 @@ export class ApBillsService {
           startingLineNumber: nextLineNumber,
           lockedTaxTypeMap,
           lockedChargeCodeMap,
+        });
+
+        await lockAndValidateJobBudgetAllocations(tx, {
+          vendorId: bill.vendor_id,
+          currencyId: bill.currency_id,
+          headerJobId: bill.job_id,
+          lines: [
+            ...existingLines.map((l) => ({
+              jobBudgetLineId: l.jobBudgetLineId ?? null,
+              jobId: l.jobId,
+              lineAmount: new Prisma.Decimal(l.lineAmount),
+            })),
+            prepared,
+          ],
+          excludeBillId: billId,
         });
 
         const createdLine = await tx.apBillLine.create({
@@ -1256,6 +1466,10 @@ export class ApBillsService {
             dto.jobId !== undefined
               ? (dto.jobId ?? undefined)
               : (targetLine.jobId ?? undefined),
+          jobBudgetLineId:
+            dto.jobBudgetLineId !== undefined
+              ? dto.jobBudgetLineId
+              : (targetLine.jobBudgetLineId ?? null),
           description: dto.description ?? targetLine.description,
           quantity: dto.quantity ?? targetLine.quantity.toString(),
           unitPrice: dto.unitPrice ?? targetLine.unitPrice.toString(),
@@ -1293,12 +1507,29 @@ export class ApBillsService {
           preservedPercentageByIndex,
         });
 
+        await lockAndValidateJobBudgetAllocations(tx, {
+          vendorId: bill.vendor_id,
+          currencyId: bill.currency_id,
+          headerJobId: bill.job_id,
+          lines: existingLines.map((l) =>
+            l.id === lineId
+              ? prepared
+              : {
+                  jobBudgetLineId: l.jobBudgetLineId ?? null,
+                  jobId: l.jobId,
+                  lineAmount: new Prisma.Decimal(l.lineAmount),
+                },
+          ),
+          excludeBillId: billId,
+        });
+
         await tx.apBillLine.update({
           where: { id: lineId },
           data: {
             chargeCodeId: prepared.chargeCodeId,
             expenseAccountId: prepared.expenseAccountId,
             jobId: prepared.jobId,
+            jobBudgetLineId: prepared.jobBudgetLineId,
             description: prepared.description,
             quantity: prepared.quantity,
             unitPrice: prepared.unitPrice,
@@ -1640,6 +1871,22 @@ export class ApBillsService {
         exchangeRate: masterRate,
         fxRateSource: 'EXCHANGE_RATE_MASTER',
         fxOriginalMasterRate: masterRate,
+        fxOverrideReason: null,
+        fxOverriddenById: null,
+        fxOverriddenAt: null,
+        didOverride: false,
+      };
+    }
+
+    // When no Master Exchange Rate exists, allow ordinary AP create/update users
+    // to enter a transaction-level rate directly without ap_bills.override_fx.
+    if (!masterRate) {
+      return {
+        txDecimalPlaces: txCur.decimal_places,
+        baseDecimalPlaces: baseCur.decimal_places,
+        exchangeRate: requestedRate,
+        fxRateSource: 'MANUAL',
+        fxOriginalMasterRate: null,
         fxOverrideReason: null,
         fxOverriddenById: null,
         fxOverriddenAt: null,
@@ -2039,6 +2286,7 @@ export class ApBillsService {
         chargeCodeId: line.chargeCodeId ?? null,
         expenseAccountId: resolvedExpenseAccountId,
         jobId: line.jobId ?? null,
+        jobBudgetLineId: line.jobBudgetLineId ?? null,
         description: line.description.trim(),
         quantity,
         unitPrice,

@@ -54,6 +54,7 @@ describe('ApBills RBAC & Validation Integration', () => {
       updateLine: vi.fn().mockResolvedValue({ id: billId, status: 'DRAFT' }),
       deleteLine: vi.fn().mockResolvedValue({ id: billId, status: 'DRAFT' }),
       submitDraft: vi.fn().mockResolvedValue({ id: 'req-1', status: 'PENDING' }),
+      voidDraft: vi.fn().mockResolvedValue({ id: billId, status: 'VOIDED' }),
       postBill: vi.fn().mockResolvedValue({ id: billId, status: 'POSTED' }),
       previewFxRate: vi.fn().mockResolvedValue({
         currencyId,
@@ -313,5 +314,26 @@ describe('ApBills RBAC & Validation Integration', () => {
         postingDate: 'not-a-date',
       })
       .expect(400);
+  });
+
+  it('enforces ap_bills.cancel on POST /ap-bills/:id/void', async () => {
+    const tokenNoPerm = signUserWithPermissions(['ap_bills.read', 'ap_bills.create']);
+    const denied = await request(app.getHttpServer())
+      .post(`/ap-bills/${billId}/void`)
+      .set('Authorization', `Bearer ${tokenNoPerm}`)
+      .send({ reason: 'Not allowed' });
+    expect(denied.status).toBe(403);
+
+    const tokenCancel = signUserWithPermissions(['ap_bills.cancel']);
+    const allowed = await request(app.getHttpServer())
+      .post(`/ap-bills/${billId}/void`)
+      .set('Authorization', `Bearer ${tokenCancel}`)
+      .send({ reason: 'Abandoned draft' });
+    expect(allowed.status).toBe(200);
+    expect(serviceMock.voidDraft).toHaveBeenCalledWith(
+      billId,
+      { reason: 'Abandoned draft' },
+      userId,
+    );
   });
 });

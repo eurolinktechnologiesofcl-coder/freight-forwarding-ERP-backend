@@ -17,6 +17,7 @@ import type {
   ApprovalTargetContext,
   ApprovalTargetHandler,
 } from '../approval-target-handler.interface.js';
+import { lockAndValidateJobBudgetAllocations } from '../../ap-bills/ap-job-budget-allocation.util.js';
 
 interface LockedAccountingConfigRow {
   id: string;
@@ -46,6 +47,7 @@ interface LockedApBillRow {
 interface LockedApBillLineRow {
   id: string;
   job_id: string | null;
+  job_budget_line_id: string | null;
   expense_account_id: string;
   tax_account_id: string | null;
   line_amount: Prisma.Decimal | string;
@@ -208,6 +210,7 @@ export class ApBillApprovalTargetHandler implements ApprovalTargetHandler {
       SELECT
         id,
         job_id,
+        job_budget_line_id,
         expense_account_id,
         tax_account_id,
         line_amount,
@@ -279,7 +282,20 @@ export class ApBillApprovalTargetHandler implements ApprovalTargetHandler {
       );
     }
 
-    // 6. chart_of_accounts (ORDER BY id ASC FOR SHARE)
+    // 6. Validate and lock any linked JobBudgetLine allocations inside the submission transaction
+    await lockAndValidateJobBudgetAllocations(tx, {
+      vendorId: bill.vendor_id,
+      currencyId: bill.currency_id,
+      headerJobId: bill.job_id,
+      lines: lines.map((l) => ({
+        jobBudgetLineId: l.job_budget_line_id ?? null,
+        jobId: l.job_id,
+        lineAmount: new Prisma.Decimal(l.line_amount),
+      })),
+      excludeBillId: bill.id,
+    });
+
+    // 7. chart_of_accounts (ORDER BY id ASC FOR SHARE)
     const allAccountIds = Array.from(
       new Set([...expenseAccountIds, ...taxAccountIds]),
     ).sort((a, b) => a.localeCompare(b));

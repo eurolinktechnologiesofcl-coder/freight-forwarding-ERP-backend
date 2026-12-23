@@ -240,4 +240,137 @@ describe('ApBillApprovalTargetHandler (Unit)', () => {
       handler.validateMakerChecker(approverId, ctx, req),
     ).not.toThrow();
   });
+
+  it('locks and validates JobBudgetLine allocations inside lockAndValidateForSubmission', async () => {
+    const budgetLineId = '99999999-9999-4999-8999-999999999999';
+    const jobId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+    const makeAllocTx = (otherAllocated: string) => ({
+      apBill: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: billId,
+          vendorId,
+          jobId,
+          lines: [{ jobId }],
+        }),
+      },
+      apBillLine: {
+        findMany: vi.fn().mockResolvedValue(
+          Number(otherAllocated) > 0
+            ? [
+                {
+                  jobBudgetLineId: budgetLineId,
+                  lineAmount: new Prisma.Decimal(otherAllocated),
+                  bill: { status: ApBillStatus.POSTED },
+                },
+              ]
+            : [],
+        ),
+      },
+      currency: {
+        findUnique: vi.fn().mockResolvedValue({ id: currencyId, isActive: true }),
+      },
+      $queryRaw: vi.fn().mockImplementation(async (strings: TemplateStringsArray) => {
+        const sql = strings.join(' ');
+        if (sql.includes('FROM accounting_configs')) {
+          return [{ id: 'cfg-1', base_currency_id: baseCurrencyId }];
+        }
+        if (sql.includes('FROM jobs')) {
+          return [{ id: jobId, is_read_only: false, closure_status: 'OPEN' }];
+        }
+        if (sql.includes('FROM vendors')) {
+          return [{ id: vendorId, is_active: true }];
+        }
+        if (sql.includes('FROM ap_bills')) {
+          return [
+            {
+              id: billId,
+              vendor_id: vendorId,
+              currency_id: currencyId,
+              base_currency_id: baseCurrencyId,
+              exchange_rate: new Prisma.Decimal('1'),
+              invoice_date: new Date('2026-12-22'),
+              due_date: null,
+              job_id: jobId,
+              subtotal_amount: new Prisma.Decimal('600.00'),
+              tax_amount: new Prisma.Decimal('0'),
+              total_amount: new Prisma.Decimal('600.00'),
+              subtotal_base: new Prisma.Decimal('600.00'),
+              tax_base: new Prisma.Decimal('0'),
+              rounding_base: new Prisma.Decimal('0'),
+              total_base: new Prisma.Decimal('600.00'),
+              status: ApBillStatus.DRAFT,
+              created_by_id: creatorId,
+            },
+          ];
+        }
+        if (sql.includes('FROM ap_bill_lines')) {
+          return [
+            {
+              id: 'line-1',
+              job_id: jobId,
+              job_budget_line_id: budgetLineId,
+              expense_account_id: expenseAccountId,
+              tax_account_id: null,
+              line_amount: new Prisma.Decimal('600.00'),
+              tax_amount: new Prisma.Decimal('0'),
+              line_base: new Prisma.Decimal('600.00'),
+              tax_base: new Prisma.Decimal('0'),
+            },
+          ];
+        }
+        if (sql.includes('FROM job_budget_lines')) {
+          return [
+            {
+              id: budgetLineId,
+              job_id: jobId,
+              charge_code_id: 'cc-1',
+              vendor_id: vendorId,
+              currency_id: currencyId,
+              budget_cost: new Prisma.Decimal('1000.00'),
+              approval_status: 'APPROVED',
+              deleted_at: null,
+            },
+          ];
+        }
+        if (sql.includes('FROM chart_of_accounts')) {
+          return [
+            {
+              id: expenseAccountId,
+              account_type: AccountType.EXPENSE,
+              is_posting: true,
+              is_active: true,
+            },
+          ];
+        }
+        return [];
+      }),
+    });
+
+    // 1. Remaining is 1,000, bill asks for 600 -> succeeds & locks job_budget_lines FOR UPDATE
+    const txOk = makeAllocTx('0');
+    const ctx = await handler.lockAndValidateForSubmission(
+      txOk as unknown as Prisma.TransactionClient,
+      billId,
+      creatorId,
+    );
+    expect(ctx.targetId).toBe(billId);
+    const budgetLockCall = txOk.$queryRaw.mock.calls.find((c) =>
+      (c[0] as TemplateStringsArray).join(' ').includes('FROM job_budget_lines'),
+    );
+    expect(budgetLockCall).toBeDefined();
+    expect((budgetLockCall![0] as TemplateStringsArray).join(' ')).toContain(
+      'FOR UPDATE',
+    );
+
+    // 2. Concurrent bill already posted 600 -> remaining 400 < 600 -> throws ConflictException
+    const txConflict = makeAllocTx('600.00');
+    await expect(
+      handler.lockAndValidateForSubmission(
+        txConflict as unknown as Prisma.TransactionClient,
+        billId,
+        creatorId,
+      ),
+    ).rejects.toThrow(ConflictException);
+  });
 });

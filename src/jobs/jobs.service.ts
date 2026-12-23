@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import {
   AccountType,
+  ApBillStatus,
   ApprovalEntityType,
   CreditCheckResult,
   CreditHoldReleaseType,
@@ -111,10 +112,14 @@ const JOB_INCLUDE = {
     select: {
       id: true,
       chargeCodeId: true,
+      vendorId: true,
+      quantity: true,
+      unitRate: true,
       budgetCost: true,
       budgetRevenue: true,
       currencyId: true,
       exchangeRateSnapshot: true,
+      notes: true,
       source: true,
       approvalStatus: true,
       createdById: true,
@@ -124,6 +129,13 @@ const JOB_INCLUDE = {
       createdAt: true,
       updatedAt: true,
       chargeCode: {
+        select: {
+          id: true,
+          code: true,
+          name: true,
+        },
+      },
+      vendor: {
         select: {
           id: true,
           code: true,
@@ -463,20 +475,52 @@ export class JobsService {
     });
   }
 
-  private static readonly FINANCE_OR_OPS_BUDGET_PERMISSIONS = new Set([
-    'jobs.update',
-    'job_costing.update',
-    'job_costing.finalize',
+  private static readonly BUDGET_ACTION_PERMISSIONS: Record<
+    'create' | 'update' | 'delete' | 'approve',
+    ReadonlySet<string>
+  > = {
+    create: new Set([
+      'job_budget.create',
+      'jobs.update',
+      'job_costing.update',
+      'job_costing.finalize',
+    ]),
+    update: new Set([
+      'job_budget.update',
+      'jobs.update',
+      'job_costing.update',
+      'job_costing.finalize',
+    ]),
+    delete: new Set([
+      'job_budget.delete',
+      'jobs.update',
+      'job_costing.update',
+      'job_costing.finalize',
+    ]),
+    approve: new Set([
+      'job_budget.approve',
+      'job_costing.finalize',
+    ]),
+  };
+
+  private static readonly RESERVED_AP_STATUSES = new Set<ApBillStatus>([
+    ApBillStatus.DRAFT,
+    ApBillStatus.PENDING_APPROVAL,
+    ApBillStatus.APPROVED,
   ]);
 
   private static readonly BUDGET_LINE_SELECT = {
     id: true,
     jobId: true,
     chargeCodeId: true,
+    vendorId: true,
+    quantity: true,
+    unitRate: true,
     budgetCost: true,
     budgetRevenue: true,
     currencyId: true,
     exchangeRateSnapshot: true,
+    notes: true,
     source: true,
     approvalStatus: true,
     createdById: true,
@@ -492,6 +536,13 @@ export class JobsService {
         name: true,
         revenueAccountId: true,
         costAccountId: true,
+      },
+    },
+    vendor: {
+      select: {
+        id: true,
+        code: true,
+        name: true,
       },
     },
     currency: {
@@ -539,6 +590,7 @@ export class JobsService {
       const hasAuthority = await this.hasFinanceOrOpsBudgetAuthority(
         tx,
         actorId,
+        'create',
       );
       const isJobCreator = job.createdById === actorId;
       if (!hasAuthority && !isJobCreator) {
@@ -546,10 +598,6 @@ export class JobsService {
           'Only the Job creator, Finance, or Operations users can add Job budget lines',
         );
       }
-
-      const budgetRevenue = Number(dto.budgetRevenue);
-      const budgetCost = Number(dto.budgetCost ?? 0);
-      this.assertValidBudgetAmounts(budgetRevenue, budgetCost);
 
       const currencyId = dto.currencyId ?? job.currencyId;
       const exchangeRateSnapshot = Number(
@@ -561,16 +609,44 @@ export class JobsService {
         );
       }
 
-      await this.validateBudgetLineRefs(tx, dto.chargeCodeId, currencyId);
+      const vendorId = dto.vendorId ?? null;
+      const { currencyScale } = await this.validateBudgetLineRefs(
+        tx,
+        dto.chargeCodeId,
+        currencyId,
+        vendorId,
+      );
+
+      const budgetRevenueDec = new Prisma.Decimal(dto.budgetRevenue).toDecimalPlaces(
+        currencyScale,
+        Prisma.Decimal.ROUND_HALF_UP,
+      );
+      const { quantity, unitRate, budgetCost } = this.resolvePlannedCostFields({
+        quantity: dto.quantity,
+        unitRate: dto.unitRate,
+        budgetCost: dto.budgetCost,
+        currencyScale,
+      });
+
+      this.assertValidBudgetAmounts(
+        Number(budgetRevenueDec),
+        Number(budgetCost),
+      );
+
+      const notes = dto.notes?.trim() ? dto.notes.trim() : null;
 
       const created = await tx.jobBudgetLine.create({
         data: {
           jobId,
           chargeCodeId: dto.chargeCodeId,
-          budgetRevenue: new Prisma.Decimal(budgetRevenue),
-          budgetCost: new Prisma.Decimal(budgetCost),
+          vendorId,
+          quantity,
+          unitRate,
+          budgetRevenue: budgetRevenueDec,
+          budgetCost,
           currencyId,
           exchangeRateSnapshot: new Prisma.Decimal(exchangeRateSnapshot),
+          notes,
           source: JobBudgetLineSource.MANUAL,
           approvalStatus: JobBudgetLineApprovalStatus.DRAFT,
           createdById: actorId,
@@ -592,10 +668,14 @@ export class JobsService {
           approvalStatus: created.approvalStatus,
           after: {
             chargeCodeId: created.chargeCodeId,
+            vendorId: created.vendorId,
+            quantity: String(created.quantity),
+            unitRate: String(created.unitRate),
             budgetRevenue: String(created.budgetRevenue),
             budgetCost: String(created.budgetCost),
             currencyId: created.currencyId,
             exchangeRateSnapshot: String(created.exchangeRateSnapshot),
+            notes: created.notes,
           },
         },
       );
@@ -612,6 +692,7 @@ export class JobsService {
   ) {
     return this.prisma.$transaction(async (tx) => {
       const job = await this.lockAndAssertMutableJob(tx, jobId);
+      await this.lockBudgetLineForUpdateInTx(tx, jobId, lineId);
       const existing = await tx.jobBudgetLine.findFirst({
         where: { id: lineId, jobId },
       });
@@ -629,6 +710,7 @@ export class JobsService {
       const hasAuthority = await this.hasFinanceOrOpsBudgetAuthority(
         tx,
         actorId,
+        'update',
       );
       const isUploader = existing.createdById === actorId;
       if (!hasAuthority && !isUploader) {
@@ -637,38 +719,95 @@ export class JobsService {
         );
       }
 
-      const nextChargeCodeId = dto.chargeCodeId ?? existing.chargeCodeId;
+      const allocation = await this.getJobBudgetLineAllocationInTx(
+        tx,
+        existing.id,
+      );
+      const nextVendorId =
+        dto.vendorId !== undefined
+          ? dto.vendorId
+          : (existing.vendorId ?? null);
       const nextCurrencyId = dto.currencyId ?? existing.currencyId;
-      const nextRevenue =
-        dto.budgetRevenue !== undefined
-          ? Number(dto.budgetRevenue)
-          : Number(existing.budgetRevenue);
-      const nextCost =
-        dto.budgetCost !== undefined
-          ? Number(dto.budgetCost)
-          : Number(existing.budgetCost);
+
+      if (allocation.allocatedAmount.gt(0)) {
+        if (nextVendorId !== (existing.vendorId ?? null)) {
+          throw new ConflictException(
+            'Cannot change vendor on a Job budget line with reserved or posted AP allocations',
+          );
+        }
+        if (nextCurrencyId !== existing.currencyId) {
+          throw new ConflictException(
+            'Cannot change currency on a Job budget line with reserved or posted AP allocations',
+          );
+        }
+      }
+
+      const nextChargeCodeId = dto.chargeCodeId ?? existing.chargeCodeId;
       const nextFx =
         dto.exchangeRateSnapshot !== undefined
           ? Number(dto.exchangeRateSnapshot)
           : Number(existing.exchangeRateSnapshot);
-
-      this.assertValidBudgetAmounts(nextRevenue, nextCost);
       if (!Number.isFinite(nextFx) || nextFx <= 0) {
         throw new BadRequestException(
           'exchangeRateSnapshot must be greater than 0',
         );
       }
 
-      await this.validateBudgetLineRefs(tx, nextChargeCodeId, nextCurrencyId);
+      const { currencyScale } = await this.validateBudgetLineRefs(
+        tx,
+        nextChargeCodeId,
+        nextCurrencyId,
+        nextVendorId,
+      );
+
+      const nextRevenueDec = (
+        dto.budgetRevenue !== undefined
+          ? new Prisma.Decimal(dto.budgetRevenue)
+          : new Prisma.Decimal(existing.budgetRevenue)
+      ).toDecimalPlaces(currencyScale, Prisma.Decimal.ROUND_HALF_UP);
+
+      const { quantity: nextQty, unitRate: nextRate, budgetCost: nextCostDec } =
+        this.resolveUpdatedPlannedCostFields({
+          dto,
+          existingQuantity: new Prisma.Decimal(existing.quantity ?? 1),
+          existingUnitRate: new Prisma.Decimal(existing.unitRate ?? 0),
+          existingBudgetCost: new Prisma.Decimal(existing.budgetCost),
+          currencyScale,
+        });
+
+      this.assertValidBudgetAmounts(
+        Number(nextRevenueDec),
+        Number(nextCostDec),
+      );
+
+      if (
+        allocation.allocatedAmount.gt(0) &&
+        nextCostDec.lt(allocation.allocatedAmount)
+      ) {
+        throw new ConflictException(
+          `Cannot reduce budgetCost (${nextCostDec.toFixed(2)}) below allocated AP amount (${allocation.allocatedAmount.toFixed(2)})`,
+        );
+      }
+
+      const nextNotes =
+        dto.notes !== undefined
+          ? dto.notes?.trim()
+            ? dto.notes.trim()
+            : null
+          : (existing.notes ?? null);
 
       const updated = await tx.jobBudgetLine.update({
         where: { id: existing.id },
         data: {
           chargeCodeId: nextChargeCodeId,
+          vendorId: nextVendorId,
+          quantity: nextQty,
+          unitRate: nextRate,
           currencyId: nextCurrencyId,
-          budgetRevenue: new Prisma.Decimal(nextRevenue),
-          budgetCost: new Prisma.Decimal(nextCost),
+          budgetRevenue: nextRevenueDec,
+          budgetCost: nextCostDec,
           exchangeRateSnapshot: new Prisma.Decimal(nextFx),
+          notes: nextNotes,
           updatedById: actorId,
           approvalStatus: JobBudgetLineApprovalStatus.DRAFT,
           approvedById: null,
@@ -692,18 +831,26 @@ export class JobsService {
           reason: dto.reason?.trim() || null,
           before: {
             chargeCodeId: existing.chargeCodeId,
+            vendorId: existing.vendorId,
+            quantity: String(existing.quantity),
+            unitRate: String(existing.unitRate),
             budgetRevenue: String(existing.budgetRevenue),
             budgetCost: String(existing.budgetCost),
             currencyId: existing.currencyId,
             exchangeRateSnapshot: String(existing.exchangeRateSnapshot),
+            notes: existing.notes,
             approvalStatus: existing.approvalStatus,
           },
           after: {
             chargeCodeId: updated.chargeCodeId,
+            vendorId: updated.vendorId,
+            quantity: String(updated.quantity),
+            unitRate: String(updated.unitRate),
             budgetRevenue: String(updated.budgetRevenue),
             budgetCost: String(updated.budgetCost),
             currencyId: updated.currencyId,
             exchangeRateSnapshot: String(updated.exchangeRateSnapshot),
+            notes: updated.notes,
             approvalStatus: updated.approvalStatus,
           },
         },
@@ -733,6 +880,7 @@ export class JobsService {
       const hasAuthority = await this.hasFinanceOrOpsBudgetAuthority(
         tx,
         actorId,
+        'approve',
       );
       const isCreatorOrEditor =
         existing.createdById === actorId || existing.updatedById === actorId;
@@ -778,6 +926,7 @@ export class JobsService {
   async deleteBudgetLine(jobId: string, lineId: string, actorId: string) {
     return this.prisma.$transaction(async (tx) => {
       const job = await this.lockAndAssertMutableJob(tx, jobId);
+      await this.lockBudgetLineForUpdateInTx(tx, jobId, lineId);
       const existing = await tx.jobBudgetLine.findFirst({
         where: { id: lineId, jobId },
       });
@@ -795,6 +944,7 @@ export class JobsService {
       const hasAuthority = await this.hasFinanceOrOpsBudgetAuthority(
         tx,
         actorId,
+        'delete',
       );
       const isUploader = existing.createdById === actorId;
       if (!hasAuthority && !isUploader) {
@@ -803,11 +953,21 @@ export class JobsService {
         );
       }
 
+      const allocation = await this.getJobBudgetLineAllocationInTx(
+        tx,
+        existing.id,
+      );
+      if (allocation.allocatedAmount.gt(0)) {
+        throw new ConflictException(
+          'Cannot delete a Job budget line with reserved or posted AP allocations',
+        );
+      }
+
       if (typeof tx.arInvoiceLine?.count === 'function') {
         const postedBilledCount = await tx.arInvoiceLine.count({
           where: {
             chargeCodeId: existing.chargeCodeId,
-            arInvoice: {
+            invoice: {
               jobId,
               status: { in: ['POSTED', 'SENT'] },
             },
@@ -845,10 +1005,14 @@ export class JobsService {
           deletedAt: deletedAt.toISOString(),
           before: {
             chargeCodeId: existing.chargeCodeId,
+            vendorId: existing.vendorId,
+            quantity: String(existing.quantity),
+            unitRate: String(existing.unitRate),
             budgetRevenue: String(existing.budgetRevenue),
             budgetCost: String(existing.budgetCost),
             currencyId: existing.currencyId,
             exchangeRateSnapshot: String(existing.exchangeRateSnapshot),
+            notes: existing.notes,
           },
         },
       );
@@ -857,10 +1021,40 @@ export class JobsService {
     });
   }
 
+  private async lockBudgetLineForUpdateInTx(
+    tx: Prisma.TransactionClient,
+    jobId: string,
+    lineId: string,
+  ): Promise<void> {
+    if (typeof tx.$queryRaw !== 'function') {
+      return;
+    }
+    const lockedRows = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id
+      FROM job_budget_lines
+      WHERE id = ${lineId}::uuid
+        AND job_id = ${jobId}::uuid
+      FOR UPDATE
+    `;
+    if (lockedRows.length === 0) {
+      throw new NotFoundException(
+        `Job budget line ${lineId} not found on Job ${jobId}`,
+      );
+    }
+  }
+
   private async lockAndAssertMutableJob(
     tx: Prisma.TransactionClient,
     jobId: string,
   ) {
+    if (typeof tx.$queryRaw === 'function') {
+      await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id
+        FROM jobs
+        WHERE id = ${jobId}::uuid
+        FOR UPDATE
+      `;
+    }
     const job = await tx.job.findUnique({
       where: { id: jobId },
       select: {
@@ -887,7 +1081,9 @@ export class JobsService {
   private async hasFinanceOrOpsBudgetAuthority(
     tx: Prisma.TransactionClient,
     actorId: string,
+    action: 'create' | 'update' | 'delete' | 'approve',
   ): Promise<boolean> {
+    const allowed = JobsService.BUDGET_ACTION_PERMISSIONS[action];
     const user = await tx.user.findUnique({
       where: { id: actorId },
       select: {
@@ -912,16 +1108,164 @@ export class JobsService {
     if (!user?.isActive) return false;
     for (const ur of user.userRoles ?? []) {
       for (const rp of ur.role?.rolePermissions ?? []) {
-        if (
-          JobsService.FINANCE_OR_OPS_BUDGET_PERMISSIONS.has(
-            rp.permission.name,
-          )
-        ) {
+        if (allowed.has(rp.permission.name)) {
           return true;
         }
       }
     }
     return false;
+  }
+
+  private resolvePlannedCostFields(params: {
+    quantity?: number;
+    unitRate?: number;
+    budgetCost?: number;
+    currencyScale: number;
+  }): {
+    quantity: Prisma.Decimal;
+    unitRate: Prisma.Decimal;
+    budgetCost: Prisma.Decimal;
+  } {
+    const quantity = new Prisma.Decimal(params.quantity ?? 1).toDecimalPlaces(
+      4,
+      Prisma.Decimal.ROUND_HALF_UP,
+    );
+    if (quantity.lte(0)) {
+      throw new BadRequestException('quantity must be greater than 0');
+    }
+
+    if (params.unitRate !== undefined) {
+      const unitRate = new Prisma.Decimal(params.unitRate).toDecimalPlaces(
+        4,
+        Prisma.Decimal.ROUND_HALF_UP,
+      );
+      if (unitRate.lt(0)) {
+        throw new BadRequestException('unitRate must be non-negative');
+      }
+      const budgetCost = quantity
+        .mul(unitRate)
+        .toDecimalPlaces(params.currencyScale, Prisma.Decimal.ROUND_HALF_UP);
+      return { quantity, unitRate, budgetCost };
+    }
+
+    const budgetCost = new Prisma.Decimal(
+      params.budgetCost ?? 0,
+    ).toDecimalPlaces(params.currencyScale, Prisma.Decimal.ROUND_HALF_UP);
+    if (budgetCost.lt(0)) {
+      throw new BadRequestException('budgetCost must be non-negative');
+    }
+    const unitRate = budgetCost
+      .div(quantity)
+      .toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+    return { quantity, unitRate, budgetCost };
+  }
+
+  private resolveUpdatedPlannedCostFields(params: {
+    dto: UpdateJobBudgetLineDto;
+    existingQuantity: Prisma.Decimal;
+    existingUnitRate: Prisma.Decimal;
+    existingBudgetCost: Prisma.Decimal;
+    currencyScale: number;
+  }): {
+    quantity: Prisma.Decimal;
+    unitRate: Prisma.Decimal;
+    budgetCost: Prisma.Decimal;
+  } {
+    const { dto } = params;
+    const quantity = (
+      dto.quantity !== undefined
+        ? new Prisma.Decimal(dto.quantity)
+        : params.existingQuantity
+    ).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+    if (quantity.lte(0)) {
+      throw new BadRequestException('quantity must be greater than 0');
+    }
+
+    if (
+      dto.unitRate !== undefined ||
+      (dto.quantity !== undefined &&
+        dto.budgetCost === undefined &&
+        params.existingUnitRate.gt(0))
+    ) {
+      const unitRate = (
+        dto.unitRate !== undefined
+          ? new Prisma.Decimal(dto.unitRate)
+          : params.existingUnitRate
+      ).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+      if (unitRate.lt(0)) {
+        throw new BadRequestException('unitRate must be non-negative');
+      }
+      const budgetCost = quantity
+        .mul(unitRate)
+        .toDecimalPlaces(params.currencyScale, Prisma.Decimal.ROUND_HALF_UP);
+      return { quantity, unitRate, budgetCost };
+    }
+
+    if (dto.budgetCost !== undefined) {
+      const budgetCost = new Prisma.Decimal(dto.budgetCost).toDecimalPlaces(
+        params.currencyScale,
+        Prisma.Decimal.ROUND_HALF_UP,
+      );
+      if (budgetCost.lt(0)) {
+        throw new BadRequestException('budgetCost must be non-negative');
+      }
+      const unitRate = budgetCost
+        .div(quantity)
+        .toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+      return { quantity, unitRate, budgetCost };
+    }
+
+    return {
+      quantity,
+      unitRate: params.existingUnitRate,
+      budgetCost: params.existingBudgetCost.toDecimalPlaces(
+        params.currencyScale,
+        Prisma.Decimal.ROUND_HALF_UP,
+      ),
+    };
+  }
+
+  private async getJobBudgetLineAllocationInTx(
+    tx: Prisma.TransactionClient,
+    jobBudgetLineId: string,
+  ): Promise<{
+    reservedAmount: Prisma.Decimal;
+    postedAmount: Prisma.Decimal;
+    allocatedAmount: Prisma.Decimal;
+  }> {
+    if (typeof tx.apBillLine?.findMany !== 'function') {
+      const zero = new Prisma.Decimal(0);
+      return {
+        reservedAmount: zero,
+        postedAmount: zero,
+        allocatedAmount: zero,
+      };
+    }
+
+    const lines = await tx.apBillLine.findMany({
+      where: { jobBudgetLineId },
+      select: {
+        lineAmount: true,
+        bill: { select: { status: true } },
+      },
+    });
+
+    let reservedAmount = new Prisma.Decimal(0);
+    let postedAmount = new Prisma.Decimal(0);
+    for (const l of lines) {
+      const amt = new Prisma.Decimal(l.lineAmount);
+      if (l.bill.status === ApBillStatus.POSTED) {
+        postedAmount = postedAmount.add(amt);
+      } else if (JobsService.RESERVED_AP_STATUSES.has(l.bill.status)) {
+        reservedAmount = reservedAmount.add(amt);
+      }
+    }
+
+    return {
+      reservedAmount,
+      postedAmount,
+      allocatedAmount: reservedAmount.add(postedAmount),
+    };
   }
 
   private assertValidBudgetAmounts(
@@ -949,7 +1293,8 @@ export class JobsService {
     tx: Prisma.TransactionClient,
     chargeCodeId: string,
     currencyId: string,
-  ): Promise<void> {
+    vendorId: string | null = null,
+  ): Promise<{ currencyScale: number }> {
     const chargeCode = await tx.chargeCode.findUnique({
       where: { id: chargeCodeId },
       select: {
@@ -990,7 +1335,7 @@ export class JobsService {
 
     const currency = await tx.currency.findUnique({
       where: { id: currencyId },
-      select: { id: true, code: true, isActive: true },
+      select: { id: true, code: true, isActive: true, decimalPlaces: true },
     });
     if (!currency) {
       throw new UnprocessableEntityException(
@@ -1002,6 +1347,23 @@ export class JobsService {
         `Currency ${currency.code} is inactive`,
       );
     }
+
+    if (vendorId) {
+      const vendor = await tx.vendor.findUnique({
+        where: { id: vendorId },
+        select: { id: true, code: true, isActive: true },
+      });
+      if (!vendor) {
+        throw new UnprocessableEntityException(`Vendor ${vendorId} not found`);
+      }
+      if (!vendor.isActive) {
+        throw new UnprocessableEntityException(
+          `Vendor ${vendor.code} is inactive`,
+        );
+      }
+    }
+
+    return { currencyScale: Math.min(currency.decimalPlaces ?? 2, 4) };
   }
 
   private async recalculateJobBudgetTotalsInTx(

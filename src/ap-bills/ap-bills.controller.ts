@@ -30,6 +30,7 @@ import { CreateApBillDto } from './dto/create-ap-bill.dto.js';
 import { ListApBillsDto } from './dto/list-ap-bills.dto.js';
 import { PostApBillDto } from './dto/post-ap-bill.dto.js';
 import { UpdateApBillDto } from './dto/update-ap-bill.dto.js';
+import { VoidApBillDto } from './dto/void-ap-bill.dto.js';
 
 @Controller('ap-bills')
 export class ApBillsController {
@@ -75,6 +76,20 @@ export class ApBillsController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.apBillsService.previewFxRate(query, user.id);
+  }
+
+  @Get('eligible-job-costs')
+  @RequirePermissions('ap_bills.read')
+  getEligibleJobCosts(
+    @Query('jobId', new ParseUUIDPipe()) jobId: string,
+    @Query('vendorId', new ParseUUIDPipe()) vendorId: string,
+    @Query('currencyId', new ParseUUIDPipe({ optional: true })) currencyId?: string,
+  ) {
+    return this.apBillsService.getEligibleJobCosts({
+      jobId,
+      vendorId,
+      currencyId,
+    });
   }
 
   @Get(':id')
@@ -132,6 +147,17 @@ export class ApBillsController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.apBillsService.submitDraft(id, user.id);
+  }
+
+  @Post(':id/void')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions('ap_bills.cancel')
+  voidDraft(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: VoidApBillDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.apBillsService.voidDraft(id, dto, user.id);
   }
 
   @Post(':id/post')

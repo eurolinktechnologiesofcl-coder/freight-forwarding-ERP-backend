@@ -61,12 +61,28 @@ function createPrismaMock() {
     currency: {
       findUnique: vi.fn(),
     },
+    vendor: {
+      findUnique: vi.fn(),
+    },
+    apBillLine: {
+      findMany: vi.fn().mockResolvedValue([]),
+    },
     arInvoiceLine: {
       count: vi.fn().mockResolvedValue(0),
     },
     auditLog: {
       create: vi.fn(),
     },
+    $queryRaw: vi.fn().mockImplementation((strings: TemplateStringsArray) => {
+      const sql = strings.join(' ');
+      if (sql.includes('FROM jobs')) {
+        return Promise.resolve([{ id: 'job-1' }]);
+      }
+      if (sql.includes('FROM job_budget_lines')) {
+        return Promise.resolve([{ id: 'line-1' }]);
+      }
+      return Promise.resolve([]);
+    }),
   };
 
   const prisma = {
@@ -936,5 +952,854 @@ describe('JobsService', () => {
         ).rejects.toThrow(ForbiddenException);
       },
     );
+  });
+
+  describe('Planned Vendor Costs & AP Allocation Protection (Phase 3)', () => {
+    const jobId = 'job-pvc-1';
+    const ccId = 'cc-frt-1';
+    const currId = 'curr-inr-1';
+    const vendorId = 'vendor-a-1';
+    const vendorBId = 'vendor-b-1';
+    const creatorId = 'user-creator-1';
+    const opsId = 'user-ops-1';
+    const otherUserId = 'user-other-1';
+
+    function setupValidJobAndRefs(prisma: ReturnType<typeof createPrismaMock>) {
+      prisma.tx.job.findUnique.mockResolvedValue({
+        id: jobId,
+        jobNo: 'JOB-202612-00058',
+        createdById: creatorId,
+        currencyId: currId,
+        exchangeRateSnapshot: 1,
+        isReadOnly: false,
+        closureStatus: 'OPEN',
+      });
+      prisma.tx.chargeCode.findUnique.mockResolvedValue({
+        id: ccId,
+        code: 'FRT',
+        isActive: true,
+        revenueAccount: null,
+      });
+      prisma.tx.currency.findUnique.mockResolvedValue({
+        id: currId,
+        code: 'INR',
+        isActive: true,
+        decimalPlaces: 2,
+      });
+      prisma.tx.vendor.findUnique.mockResolvedValue({
+        id: vendorId,
+        code: 'VEN-A',
+        isActive: true,
+      });
+      prisma.tx.jobBudgetLine.findMany.mockResolvedValue([]);
+    }
+
+    it('creates a planned vendor cost with quantity * unitRate calculation and notes', async () => {
+      const prisma = createPrismaMock();
+      setupValidJobAndRefs(prisma);
+      prisma.tx.user.findUnique.mockResolvedValue({
+        isActive: true,
+        userRoles: [
+          {
+            role: {
+              rolePermissions: [
+                { permission: { name: 'job_budget.create' } },
+              ],
+            },
+          },
+        ],
+      });
+      prisma.tx.jobBudgetLine.create.mockImplementation(
+        async ({ data }: { data: Record<string, unknown> }) => ({
+          id: 'line-pvc-1',
+          ...data,
+        }),
+      );
+
+      const service = createService(prisma);
+      const created = await service.addBudgetLine(
+        jobId,
+        {
+          chargeCodeId: ccId,
+          vendorId,
+          quantity: 2.5,
+          unitRate: 400.125,
+          budgetRevenue: 0,
+          notes: '  Ocean freight leg  ',
+        },
+        opsId,
+      );
+
+      expect(String(created.quantity)).toBe('2.5');
+      expect(String(created.unitRate)).toBe('400.125');
+      // 2.5 * 400.125 = 1000.3125 -> rounded half-up to INR 2 decimal places = 1000.31
+      expect(String(created.budgetCost)).toBe('1000.31');
+      expect(created.vendorId).toBe(vendorId);
+      expect(created.notes).toBe('Ocean freight leg');
+    });
+
+    it('rejects inactive or missing vendor and inactive currency', async () => {
+      const prisma = createPrismaMock();
+      setupValidJobAndRefs(prisma);
+      prisma.tx.user.findUnique.mockResolvedValue({
+        isActive: true,
+        userRoles: [
+          {
+            role: {
+              rolePermissions: [{ permission: { name: 'job_budget.create' } }],
+            },
+          },
+        ],
+      });
+      prisma.tx.vendor.findUnique.mockResolvedValue({
+        id: vendorId,
+        code: 'VEN-INACTIVE',
+        isActive: false,
+      });
+
+      const service = createService(prisma);
+      await expect(
+        service.addBudgetLine(
+          jobId,
+          {
+            chargeCodeId: ccId,
+            vendorId,
+            quantity: 1,
+            unitRate: 1000,
+            budgetRevenue: 0,
+          },
+          opsId,
+        ),
+      ).rejects.toThrow('Vendor VEN-INACTIVE is inactive');
+
+      prisma.tx.vendor.findUnique.mockResolvedValue({
+        id: vendorId,
+        code: 'VEN-A',
+        isActive: true,
+      });
+      prisma.tx.currency.findUnique.mockResolvedValue({
+        id: currId,
+        code: 'INR',
+        isActive: false,
+        decimalPlaces: 2,
+      });
+
+      await expect(
+        service.addBudgetLine(
+          jobId,
+          {
+            chargeCodeId: ccId,
+            vendorId,
+            quantity: 1,
+            unitRate: 1000,
+            budgetRevenue: 0,
+          },
+          opsId,
+        ),
+      ).rejects.toThrow('Currency INR is inactive');
+    });
+
+    it('allows updating, deleting, and same-person approving eligible unallocated lines', async () => {
+      const prisma = createPrismaMock();
+      setupValidJobAndRefs(prisma);
+      prisma.tx.user.findUnique.mockResolvedValue({
+        isActive: true,
+        userRoles: [
+          {
+            role: {
+              rolePermissions: [
+                { permission: { name: 'job_budget.update' } },
+                { permission: { name: 'job_budget.approve' } },
+                { permission: { name: 'job_budget.delete' } },
+              ],
+            },
+          },
+        ],
+      });
+      prisma.tx.jobBudgetLine.findFirst.mockResolvedValue({
+        id: 'line-1',
+        jobId,
+        chargeCodeId: ccId,
+        vendorId,
+        quantity: '1',
+        unitRate: '1000',
+        budgetCost: '1000',
+        budgetRevenue: '0',
+        currencyId: currId,
+        exchangeRateSnapshot: '1',
+        notes: null,
+        createdById: opsId,
+        updatedById: null,
+        deletedAt: null,
+        approvalStatus: JobBudgetLineApprovalStatus.DRAFT,
+      });
+      prisma.tx.jobBudgetLine.update.mockImplementation(
+        async ({ data }: { data: Record<string, unknown> }) => ({
+          id: 'line-1',
+          jobId,
+          ...data,
+        }),
+      );
+
+      const service = createService(prisma);
+      const updated = await service.updateBudgetLine(
+        jobId,
+        'line-1',
+        { quantity: 2, unitRate: 600 },
+        opsId,
+      );
+      expect(String(updated.budgetCost)).toBe('1200');
+
+      const approved = await service.approveBudgetLine(jobId, 'line-1', opsId);
+      expect(approved.approvalStatus).toBe(JobBudgetLineApprovalStatus.APPROVED);
+
+      const deleted = await service.deleteBudgetLine(jobId, 'line-1', opsId);
+      expect(deleted.id).toBe('line-1');
+      expect(deleted.deletedAt).toBeInstanceOf(Date);
+    });
+
+    it.each(['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'POSTED'] as const)(
+      'blocks deletion, vendor/currency change, and reduction below allocated %s AP amount',
+      async (billStatus) => {
+        const prisma = createPrismaMock();
+        setupValidJobAndRefs(prisma);
+        prisma.tx.user.findUnique.mockResolvedValue({
+          isActive: true,
+          userRoles: [
+            {
+              role: {
+                rolePermissions: [
+                  { permission: { name: 'job_budget.update' } },
+                  { permission: { name: 'job_budget.delete' } },
+                ],
+              },
+            },
+          ],
+        });
+        prisma.tx.jobBudgetLine.findFirst.mockResolvedValue({
+          id: 'line-alloc-1',
+          jobId,
+          chargeCodeId: ccId,
+          vendorId,
+          quantity: '1',
+          unitRate: '1000',
+          budgetCost: '1000',
+          budgetRevenue: '0',
+          currencyId: currId,
+          exchangeRateSnapshot: '1',
+          notes: null,
+          createdById: opsId,
+          deletedAt: null,
+          approvalStatus: JobBudgetLineApprovalStatus.APPROVED,
+        });
+        prisma.tx.apBillLine.findMany.mockResolvedValue([
+          { lineAmount: '600', bill: { status: billStatus } },
+        ]);
+
+        const service = createService(prisma);
+
+        // Delete blocked
+        await expect(
+          service.deleteBudgetLine(jobId, 'line-alloc-1', opsId),
+        ).rejects.toThrow(ConflictException);
+
+        // Vendor change blocked
+        await expect(
+          service.updateBudgetLine(
+            jobId,
+            'line-alloc-1',
+            { vendorId: vendorBId },
+            opsId,
+          ),
+        ).rejects.toThrow(ConflictException);
+
+        // Currency change blocked
+        await expect(
+          service.updateBudgetLine(
+            jobId,
+            'line-alloc-1',
+            { currencyId: 'curr-usd-1' },
+            opsId,
+          ),
+        ).rejects.toThrow(ConflictException);
+
+        // Reducing budgetCost below 600 blocked
+        await expect(
+          service.updateBudgetLine(
+            jobId,
+            'line-alloc-1',
+            { budgetCost: 500 },
+            opsId,
+          ),
+        ).rejects.toThrow(ConflictException);
+      },
+    );
+
+    it('releases allocations from REJECTED and REVERSED AP bills so line can be edited and deleted', async () => {
+      const prisma = createPrismaMock();
+      setupValidJobAndRefs(prisma);
+      prisma.tx.user.findUnique.mockResolvedValue({
+        isActive: true,
+        userRoles: [
+          {
+            role: {
+              rolePermissions: [
+                { permission: { name: 'job_budget.update' } },
+                { permission: { name: 'job_budget.delete' } },
+              ],
+            },
+          },
+        ],
+      });
+      prisma.tx.jobBudgetLine.findFirst.mockResolvedValue({
+        id: 'line-rel-1',
+        jobId,
+        chargeCodeId: ccId,
+        vendorId,
+        quantity: '1',
+        unitRate: '1000',
+        budgetCost: '1000',
+        budgetRevenue: '0',
+        currencyId: currId,
+        exchangeRateSnapshot: '1',
+        notes: null,
+        createdById: opsId,
+        deletedAt: null,
+        approvalStatus: JobBudgetLineApprovalStatus.APPROVED,
+      });
+      prisma.tx.apBillLine.findMany.mockResolvedValue([
+        { lineAmount: '600', bill: { status: 'REJECTED' } },
+        { lineAmount: '400', bill: { status: 'REVERSED' } },
+      ]);
+      prisma.tx.jobBudgetLine.update.mockResolvedValue({
+        id: 'line-rel-1',
+        budgetCost: '500',
+      });
+
+      const service = createService(prisma);
+      const updated = await service.updateBudgetLine(
+        jobId,
+        'line-rel-1',
+        { budgetCost: 500 },
+        opsId,
+      );
+      expect(String(updated.budgetCost)).toBe('500');
+
+      const deleted = await service.deleteBudgetLine(jobId, 'line-rel-1', opsId);
+      expect(deleted.id).toBe('line-rel-1');
+    });
+
+    it.each([
+      ['ap_bills.approve'],
+      ['ar_invoices.post'],
+      ['approvals.approve'],
+      ['quotations.create'],
+      ['users.create'],
+    ])(
+      'denies editing or deleting another user line with only %s (no wildcard)',
+      async (unrelatedPerm) => {
+        const prisma = createPrismaMock();
+        setupValidJobAndRefs(prisma);
+        prisma.tx.user.findUnique.mockResolvedValue({
+          isActive: true,
+          userRoles: [
+            {
+              role: {
+                rolePermissions: [
+                  { permission: { name: 'jobs.read' } },
+                  { permission: { name: unrelatedPerm } },
+                ],
+              },
+            },
+          ],
+        });
+        prisma.tx.jobBudgetLine.findFirst.mockResolvedValue({
+          id: 'line-other-1',
+          jobId,
+          chargeCodeId: ccId,
+          vendorId: null,
+          quantity: '1',
+          unitRate: '0',
+          budgetCost: '0',
+          budgetRevenue: '2000',
+          currencyId: currId,
+          exchangeRateSnapshot: '1',
+          createdById: creatorId,
+          deletedAt: null,
+        });
+
+        const service = createService(prisma);
+        await expect(
+          service.updateBudgetLine(
+            jobId,
+            'line-other-1',
+            { budgetRevenue: 1500 },
+            otherUserId,
+          ),
+        ).rejects.toThrow(ForbiddenException);
+
+        await expect(
+          service.deleteBudgetLine(jobId, 'line-other-1', otherUserId),
+        ).rejects.toThrow(ForbiddenException);
+      },
+    );
+
+    function mockPermissions(
+      prisma: ReturnType<typeof createPrismaMock>,
+      perms: string[],
+    ) {
+      prisma.tx.user.findUnique.mockResolvedValue({
+        isActive: true,
+        userRoles: [
+          {
+            role: {
+              rolePermissions: perms.map((name) => ({
+                permission: { name },
+              })),
+            },
+          },
+        ],
+      });
+    }
+
+    it('allows Operations Executive (jobs.update, job_costing.update) operational create/update/delete, but blocks cross-user approval', async () => {
+      const prisma = createPrismaMock();
+      setupValidJobAndRefs(prisma);
+      mockPermissions(prisma, ['jobs.read', 'jobs.update', 'job_costing.update']);
+
+      prisma.tx.jobBudgetLine.create.mockResolvedValue({
+        id: 'line-ops-new',
+        jobId,
+        chargeCodeId: ccId,
+        vendorId,
+        budgetCost: '1000',
+        budgetRevenue: '0',
+      });
+      prisma.tx.jobBudgetLine.findFirst.mockResolvedValue({
+        id: 'line-other-user',
+        jobId,
+        chargeCodeId: ccId,
+        vendorId,
+        quantity: '1',
+        unitRate: '1000',
+        budgetCost: '1000',
+        budgetRevenue: '0',
+        currencyId: currId,
+        exchangeRateSnapshot: '1',
+        notes: null,
+        createdById: creatorId,
+        updatedById: null,
+        deletedAt: null,
+        approvalStatus: JobBudgetLineApprovalStatus.DRAFT,
+      });
+      prisma.tx.jobBudgetLine.update.mockResolvedValue({
+        id: 'line-other-user',
+        budgetCost: '900',
+      });
+
+      const service = createService(prisma);
+
+      // Permitted operational actions
+      const created = await service.addBudgetLine(
+        jobId,
+        { chargeCodeId: ccId, vendorId, quantity: 1, unitRate: 1000, budgetRevenue: 0 },
+        opsId,
+      );
+      expect(created.id).toBe('line-ops-new');
+
+      const updated = await service.updateBudgetLine(
+        jobId,
+        'line-other-user',
+        { budgetCost: 900 },
+        opsId,
+      );
+      expect(String(updated.budgetCost)).toBe('900');
+
+      const deleted = await service.deleteBudgetLine(jobId, 'line-other-user', opsId);
+      expect(deleted.id).toBe('line-other-user');
+
+      // Cross-user approval blocked via legacy permissions
+      await expect(
+        service.approveBudgetLine(jobId, 'line-other-user', opsId),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('grants Accountant and Finance Controller full cross-user Job Budget authority via job_budget.*', async () => {
+      const prisma = createPrismaMock();
+      setupValidJobAndRefs(prisma);
+      mockPermissions(prisma, [
+        'jobs.read',
+        'job_budget.create',
+        'job_budget.update',
+        'job_budget.delete',
+        'job_budget.approve',
+      ]);
+
+      prisma.tx.jobBudgetLine.findFirst.mockResolvedValue({
+        id: 'line-other-user',
+        jobId,
+        chargeCodeId: ccId,
+        vendorId,
+        quantity: '1',
+        unitRate: '1000',
+        budgetCost: '1000',
+        budgetRevenue: '0',
+        currencyId: currId,
+        exchangeRateSnapshot: '1',
+        notes: null,
+        createdById: creatorId,
+        updatedById: null,
+        deletedAt: null,
+        approvalStatus: JobBudgetLineApprovalStatus.DRAFT,
+      });
+      prisma.tx.jobBudgetLine.update.mockResolvedValue({
+        id: 'line-other-user',
+        approvalStatus: JobBudgetLineApprovalStatus.APPROVED,
+      });
+
+      const service = createService(prisma);
+      const approved = await service.approveBudgetLine(
+        jobId,
+        'line-other-user',
+        otherUserId,
+      );
+      expect(approved.approvalStatus).toBe(JobBudgetLineApprovalStatus.APPROVED);
+    });
+
+    it('preserves ownership-based and same-person approval for creator and last editor', async () => {
+      const prisma = createPrismaMock();
+      setupValidJobAndRefs(prisma);
+      mockPermissions(prisma, ['jobs.read', 'jobs.update']);
+
+      prisma.tx.jobBudgetLine.findFirst.mockResolvedValue({
+        id: 'line-own-1',
+        jobId,
+        chargeCodeId: ccId,
+        vendorId,
+        quantity: '1',
+        unitRate: '500',
+        budgetCost: '500',
+        budgetRevenue: '0',
+        currencyId: currId,
+        exchangeRateSnapshot: '1',
+        notes: null,
+        createdById: creatorId,
+        updatedById: opsId,
+        deletedAt: null,
+        approvalStatus: JobBudgetLineApprovalStatus.DRAFT,
+      });
+      prisma.tx.jobBudgetLine.update.mockResolvedValue({
+        id: 'line-own-1',
+        approvalStatus: JobBudgetLineApprovalStatus.APPROVED,
+      });
+
+      const service = createService(prisma);
+
+      // Creator can approve own line
+      const byCreator = await service.approveBudgetLine(jobId, 'line-own-1', creatorId);
+      expect(byCreator.approvalStatus).toBe(JobBudgetLineApprovalStatus.APPROVED);
+
+      // Last editor (same-person editing & approval) can approve
+      const byEditor = await service.approveBudgetLine(jobId, 'line-own-1', opsId);
+      expect(byEditor.approvalStatus).toBe(JobBudgetLineApprovalStatus.APPROVED);
+    });
+  });
+
+  describe('Job Budget Row Locking & Allocation Guards (Phase 5E)', () => {
+    const jobId = 'job-1';
+    const lineId = 'line-1';
+    const financeId = 'user-finance';
+    const ccId = 'cc-doc';
+    const currId = 'curr-inr';
+    const vendorId = 'vendor-1';
+
+    function setupMutableJobAndFinance(
+      prisma: ReturnType<typeof createPrismaMock>,
+    ) {
+      prisma.tx.job.findUnique.mockResolvedValue({
+        id: jobId,
+        jobNo: 'JOB-202612-00001',
+        createdById: 'user-creator',
+        currencyId: currId,
+        exchangeRateSnapshot: '1',
+        isReadOnly: false,
+        closureStatus: 'OPEN',
+      });
+      prisma.tx.user.findUnique.mockResolvedValue({
+        isActive: true,
+        userRoles: [
+          {
+            role: {
+              rolePermissions: [
+                { permission: { name: 'jobs.read' } },
+                { permission: { name: 'job_budget.update' } },
+                { permission: { name: 'job_budget.delete' } },
+              ],
+            },
+          },
+        ],
+      });
+      prisma.tx.chargeCode.findUnique.mockResolvedValue({
+        id: ccId,
+        code: 'DOC',
+        isActive: true,
+      });
+      prisma.tx.currency.findUnique.mockResolvedValue({
+        id: currId,
+        code: 'INR',
+        decimalPlaces: 2,
+        isActive: true,
+      });
+      prisma.tx.vendor.findUnique.mockResolvedValue({
+        id: vendorId,
+        name: 'Vendor A',
+        isActive: true,
+        deletedAt: null,
+      });
+      prisma.tx.jobBudgetLine.findFirst.mockResolvedValue({
+        id: lineId,
+        jobId,
+        chargeCodeId: ccId,
+        vendorId,
+        quantity: '1',
+        unitRate: '1000',
+        budgetRevenue: '0',
+        budgetCost: '1000',
+        currencyId: currId,
+        exchangeRateSnapshot: '1',
+        notes: null,
+        source: JobBudgetLineSource.MANUAL,
+        approvalStatus: JobBudgetLineApprovalStatus.APPROVED,
+        createdById: 'user-creator',
+        updatedById: null,
+        deletedAt: null,
+      });
+      prisma.tx.jobBudgetLine.findMany.mockResolvedValue([
+        {
+          budgetRevenue: '0',
+          budgetCost: '1000',
+          exchangeRateSnapshot: '1',
+        },
+      ]);
+      prisma.tx.job.aggregate.mockResolvedValue({
+        _sum: { budgetRevenue: '0', budgetCost: '1000' },
+      });
+    }
+
+    it('updateBudgetLine locks jobs and job_budget_lines FOR UPDATE before reading line state and allocations', async () => {
+      const prisma = createPrismaMock();
+      setupMutableJobAndFinance(prisma);
+      const callOrder: string[] = [];
+
+      prisma.tx.$queryRaw.mockImplementation((strings: TemplateStringsArray) => {
+        const sql = strings.join(' ');
+        if (sql.includes('FROM jobs') && sql.includes('FOR UPDATE')) {
+          callOrder.push('lock:jobs');
+          return Promise.resolve([{ id: jobId }]);
+        }
+        if (
+          sql.includes('FROM job_budget_lines') &&
+          sql.includes('FOR UPDATE')
+        ) {
+          callOrder.push('lock:job_budget_lines');
+          return Promise.resolve([{ id: lineId }]);
+        }
+        return Promise.resolve([]);
+      });
+      const origFindFirst = prisma.tx.jobBudgetLine.findFirst;
+      prisma.tx.jobBudgetLine.findFirst = vi.fn(async (args) => {
+        callOrder.push('read:jobBudgetLine');
+        return origFindFirst(args);
+      });
+      prisma.tx.apBillLine.findMany.mockImplementation(async () => {
+        callOrder.push('read:allocations');
+        return [];
+      });
+      prisma.tx.jobBudgetLine.update.mockResolvedValue({
+        id: lineId,
+        jobId,
+        chargeCodeId: ccId,
+        vendorId,
+        quantity: '1',
+        unitRate: '1200',
+        budgetRevenue: '0',
+        budgetCost: '1200',
+        currencyId: currId,
+        exchangeRateSnapshot: '1',
+        notes: null,
+        source: JobBudgetLineSource.MANUAL,
+        approvalStatus: JobBudgetLineApprovalStatus.DRAFT,
+      });
+
+      const service = createService(prisma);
+      await service.updateBudgetLine(
+        jobId,
+        lineId,
+        { unitRate: 1200 },
+        financeId,
+      );
+
+      expect(callOrder).toEqual([
+        'lock:jobs',
+        'lock:job_budget_lines',
+        'read:jobBudgetLine',
+        'read:allocations',
+      ]);
+    });
+
+    it('deleteBudgetLine locks jobs and job_budget_lines FOR UPDATE before reading line state and allocations', async () => {
+      const prisma = createPrismaMock();
+      setupMutableJobAndFinance(prisma);
+      const callOrder: string[] = [];
+
+      prisma.tx.$queryRaw.mockImplementation((strings: TemplateStringsArray) => {
+        const sql = strings.join(' ');
+        if (sql.includes('FROM jobs') && sql.includes('FOR UPDATE')) {
+          callOrder.push('lock:jobs');
+          return Promise.resolve([{ id: jobId }]);
+        }
+        if (
+          sql.includes('FROM job_budget_lines') &&
+          sql.includes('FOR UPDATE')
+        ) {
+          callOrder.push('lock:job_budget_lines');
+          return Promise.resolve([{ id: lineId }]);
+        }
+        return Promise.resolve([]);
+      });
+      const origFindFirst = prisma.tx.jobBudgetLine.findFirst;
+      prisma.tx.jobBudgetLine.findFirst = vi.fn(async (args) => {
+        callOrder.push('read:jobBudgetLine');
+        return origFindFirst(args);
+      });
+      prisma.tx.apBillLine.findMany.mockImplementation(async () => {
+        callOrder.push('read:allocations');
+        return [];
+      });
+      prisma.tx.jobBudgetLine.update.mockResolvedValue({ id: lineId });
+
+      const service = createService(prisma);
+      await service.deleteBudgetLine(jobId, lineId, financeId);
+
+      expect(callOrder).toEqual([
+        'lock:jobs',
+        'lock:job_budget_lines',
+        'read:jobBudgetLine',
+        'read:allocations',
+      ]);
+    });
+
+    it('throws NotFoundException if locked job_budget_lines row does not exist on the requested Job', async () => {
+      const prisma = createPrismaMock();
+      setupMutableJobAndFinance(prisma);
+      prisma.tx.$queryRaw.mockImplementation((strings: TemplateStringsArray) => {
+        const sql = strings.join(' ');
+        if (sql.includes('FROM jobs')) return Promise.resolve([{ id: jobId }]);
+        return Promise.resolve([]);
+      });
+
+      const service = createService(prisma);
+      await expect(
+        service.updateBudgetLine(jobId, 'missing-line', { unitRate: 500 }, financeId),
+      ).rejects.toThrow(NotFoundException);
+      await expect(
+        service.deleteBudgetLine(jobId, 'missing-line', financeId),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('rejects reducing budgetCost below allocated AP amount after acquiring lock', async () => {
+      const prisma = createPrismaMock();
+      setupMutableJobAndFinance(prisma);
+      prisma.tx.apBillLine.findMany.mockResolvedValue([
+        { lineAmount: '600', bill: { status: 'DRAFT' } },
+      ]);
+
+      const service = createService(prisma);
+      await expect(
+        service.updateBudgetLine(jobId, lineId, { unitRate: 500 }, financeId),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('rejects changing vendorId or currencyId when AP allocations exist', async () => {
+      const prisma = createPrismaMock();
+      setupMutableJobAndFinance(prisma);
+      prisma.tx.apBillLine.findMany.mockResolvedValue([
+        { lineAmount: '400', bill: { status: 'POSTED' } },
+      ]);
+
+      const service = createService(prisma);
+      await expect(
+        service.updateBudgetLine(
+          jobId,
+          lineId,
+          { vendorId: 'vendor-other' },
+          financeId,
+        ),
+      ).rejects.toThrow(ConflictException);
+      await expect(
+        service.updateBudgetLine(
+          jobId,
+          lineId,
+          { currencyId: 'curr-usd' },
+          financeId,
+        ),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('rejects deleting a Job budget line with reserved or posted AP allocations', async () => {
+      const prisma = createPrismaMock();
+      setupMutableJobAndFinance(prisma);
+      prisma.tx.apBillLine.findMany.mockResolvedValue([
+        { lineAmount: '250', bill: { status: 'PENDING_APPROVAL' } },
+      ]);
+
+      const service = createService(prisma);
+      await expect(
+        service.deleteBudgetLine(jobId, lineId, financeId),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('allows updating and deleting unallocated Job budget lines when authorized', async () => {
+      const prisma = createPrismaMock();
+      setupMutableJobAndFinance(prisma);
+      prisma.tx.apBillLine.findMany.mockResolvedValue([]);
+      prisma.tx.jobBudgetLine.update.mockResolvedValue({
+        id: lineId,
+        jobId,
+        chargeCodeId: ccId,
+        vendorId,
+        quantity: '2',
+        unitRate: '750',
+        budgetRevenue: '0',
+        budgetCost: '1500',
+        currencyId: currId,
+        exchangeRateSnapshot: '1',
+        notes: 'Updated unallocated',
+        source: JobBudgetLineSource.MANUAL,
+        approvalStatus: JobBudgetLineApprovalStatus.DRAFT,
+      });
+
+      const service = createService(prisma);
+      const updated = await service.updateBudgetLine(
+        jobId,
+        lineId,
+        { quantity: 2, unitRate: 750, notes: 'Updated unallocated' },
+        financeId,
+      );
+      expect(updated.budgetCost).toBe('1500');
+
+      const deleted = await service.deleteBudgetLine(jobId, lineId, financeId);
+      expect(deleted.id).toBe(lineId);
+      expect(deleted.deletedAt).toBeInstanceOf(Date);
+      expect(prisma.tx.arInvoiceLine.count).toHaveBeenCalledWith({
+        where: {
+          chargeCodeId: ccId,
+          invoice: {
+            jobId,
+            status: { in: ['POSTED', 'SENT'] },
+          },
+        },
+      });
+    });
   });
 });
