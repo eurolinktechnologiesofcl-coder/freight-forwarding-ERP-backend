@@ -9,6 +9,8 @@ import {
   ArInvoiceStatus,
   ArNoteType,
   ArReceiptStatus,
+  CashBookEntryType,
+  CashBookStatus,
   EnquiryStatus,
   JobAccrualStatus,
   JobArBillingStatus,
@@ -587,27 +589,97 @@ export class ReportsService {
       }),
     ]);
 
-    const inflows = receipts.map((r) => ({
-      id: r.id,
-      reference: r.receiptNumber ?? r.id.slice(0, 8),
-      date: r.receiptDate.toISOString().slice(0, 10),
-      partyName: r.customer.name,
-      paymentMethod: r.paymentMethod,
-      currencyCode: r.currency.code,
-      amount: Number(r.amount),
-      amountBase: Number(r.amountBase),
-    }));
+    const cashBookEntries =
+      typeof this.prisma.cashBookEntry?.findMany === 'function'
+        ? await this.prisma.cashBookEntry.findMany({
+            where: {
+              status: { in: [CashBookStatus.POSTED, CashBookStatus.CONFIRMED] },
+              ...(dateRange ? { entryDate: dateRange } : {}),
+              ...(filters.currencyId ? { currencyId: filters.currencyId } : {}),
+            },
+            include: {
+              offsetAccount: { select: { accountCode: true, name: true } },
+            },
+            orderBy: { entryDate: 'desc' },
+          })
+        : [];
 
-    const outflows = payments.map((p) => ({
-      id: p.id,
-      reference: p.paymentNumber ?? p.id.slice(0, 8),
-      date: p.paymentDate.toISOString().slice(0, 10),
-      partyName: p.vendor.name,
-      paymentMethod: p.paymentMethod,
-      currencyCode: p.currency.code,
-      amount: Number(p.amount),
-      amountBase: Number(p.amountBase),
-    }));
+    const cbCurrencyIds = Array.from(
+      new Set(cashBookEntries.map((cb) => cb.currencyId).filter(Boolean)),
+    );
+    const cbCurrencies =
+      cbCurrencyIds.length > 0 &&
+      typeof this.prisma.currency?.findMany === 'function'
+        ? await this.prisma.currency.findMany({
+            where: { id: { in: cbCurrencyIds } },
+            select: { id: true, code: true },
+          })
+        : [];
+    const cbCurrencyMap = new Map(cbCurrencies.map((c) => [c.id, c.code]));
+
+    const cashBookReceiptTypes = new Set<CashBookEntryType>([
+      CashBookEntryType.CASH_RECEIPT,
+      CashBookEntryType.BANK_RECEIPT,
+      CashBookEntryType.PDC_RECEIPT,
+    ]);
+
+    const cbInflows = cashBookEntries
+      .filter((cb) => cashBookReceiptTypes.has(cb.entryType))
+      .map((cb) => ({
+        id: cb.id,
+        reference: cb.entryNumber,
+        date: (cb.valueDate ?? cb.entryDate).toISOString().slice(0, 10),
+        partyName: cb.offsetAccount
+          ? `${cb.offsetAccount.accountCode} — ${cb.offsetAccount.name}`
+          : 'Cash Book',
+        paymentMethod: cb.entryType,
+        currencyCode: cbCurrencyMap.get(cb.currencyId) ?? baseCurrencyCode,
+        amount: Number(cb.amount),
+        amountBase: Number(cb.amountBase),
+      }));
+
+    const cbOutflows = cashBookEntries
+      .filter((cb) => !cashBookReceiptTypes.has(cb.entryType))
+      .map((cb) => ({
+        id: cb.id,
+        reference: cb.entryNumber,
+        date: (cb.valueDate ?? cb.entryDate).toISOString().slice(0, 10),
+        partyName: cb.offsetAccount
+          ? `${cb.offsetAccount.accountCode} — ${cb.offsetAccount.name}`
+          : 'Cash Book',
+        paymentMethod: cb.entryType,
+        currencyCode: cbCurrencyMap.get(cb.currencyId) ?? baseCurrencyCode,
+        amount: Number(cb.amount),
+        amountBase: Number(cb.amountBase),
+      }));
+
+    const inflows = [
+      ...receipts.map((r) => ({
+        id: r.id,
+        reference: r.receiptNumber ?? r.id.slice(0, 8),
+        date: r.receiptDate.toISOString().slice(0, 10),
+        partyName: r.customer.name,
+        paymentMethod: r.paymentMethod,
+        currencyCode: r.currency.code,
+        amount: Number(r.amount),
+        amountBase: Number(r.amountBase),
+      })),
+      ...cbInflows,
+    ].sort((a, b) => b.date.localeCompare(a.date));
+
+    const outflows = [
+      ...payments.map((p) => ({
+        id: p.id,
+        reference: p.paymentNumber ?? p.id.slice(0, 8),
+        date: p.paymentDate.toISOString().slice(0, 10),
+        partyName: p.vendor.name,
+        paymentMethod: p.paymentMethod,
+        currencyCode: p.currency.code,
+        amount: Number(p.amount),
+        amountBase: Number(p.amountBase),
+      })),
+      ...cbOutflows,
+    ].sort((a, b) => b.date.localeCompare(a.date));
 
     const totalInflowBase = Number(
       inflows.reduce((s, r) => s + r.amountBase, 0).toFixed(2),
