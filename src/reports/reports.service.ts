@@ -1503,7 +1503,7 @@ export class ReportsService {
           currency: { select: { code: true } },
           allocations: {
             where: { status: ApAllocationStatus.ACTIVE },
-            select: { allocatedAmount: true, allocatedBase: true },
+            select: { allocatedAmount: true, allocatedBillBase: true },
           },
         },
         orderBy: { invoiceDate: 'asc' },
@@ -1766,7 +1766,7 @@ export class ReportsService {
         if (b.status !== ApBillStatus.POSTED) continue;
         const allocated =
           mode === ApAgeingMode.CURRENCY_CONVERSION
-            ? b.allocations.reduce((s, a) => s + Number(a.allocatedBase), 0)
+            ? b.allocations.reduce((s, a) => s + Number(a.allocatedBillBase), 0)
             : b.allocations.reduce((s, a) => s + Number(a.allocatedAmount), 0);
         const totalAmt =
           mode === ApAgeingMode.CURRENCY_CONVERSION
