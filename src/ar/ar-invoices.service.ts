@@ -54,6 +54,7 @@ export class ArInvoicesService {
         customer: { select: { id: true, code: true, name: true } },
         job: { select: { id: true, jobNo: true } },
         currency: { select: { id: true, code: true, symbol: true } },
+        baseCurrency: { select: { id: true, code: true, symbol: true } },
         lines: { orderBy: { lineNumber: 'asc' } },
         allocations: {
           where: {
