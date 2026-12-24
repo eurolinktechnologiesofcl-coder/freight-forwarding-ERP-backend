@@ -8,7 +8,9 @@ import {
   ParseUUIDPipe,
   Post,
   Query,
+  Res,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { ArReceiptStatus } from '@prisma/client';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator.js';
@@ -46,5 +48,31 @@ export class ArReceiptsController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.arReceiptsService.postReceipt(id, user.id);
+  }
+
+  @Get(':id/pdf')
+  @RequirePermissions('ar_receipts.read')
+  async downloadPdf(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Res() res: Response,
+  ) {
+    const { filename, buffer } =
+      await this.arReceiptsService.generateReceiptPdf(id);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${filename}"`,
+    );
+    res.send(buffer);
+  }
+
+  @Post(':id/send')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions('ar_receipts.allocate')
+  sendReceipt(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.arReceiptsService.sendReceipt(id, user.id);
   }
 }

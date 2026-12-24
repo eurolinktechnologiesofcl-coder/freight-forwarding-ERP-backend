@@ -1,8 +1,11 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
+  Logger,
   NotFoundException,
+  Optional,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import {
@@ -17,11 +20,22 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
 import { lockAndValidateOpenPeriodByDate } from '../accounting-periods/period-lock.util.js';
+import {
+  EMAIL_PROVIDER,
+  type EmailProvider,
+} from '../notifications/email-provider.interface.js';
+import { isValidEmailAddress } from '../notifications/template-renderer.js';
+import { buildCustomerReceiptPdf } from './customer-receipt-pdf.util.js';
 import type { CreateArReceiptDto } from './dto/ar.dto.js';
 
 @Injectable()
 export class ArReceiptsService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly logger = new Logger(ArReceiptsService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(EMAIL_PROVIDER) private readonly emailProvider?: EmailProvider,
+  ) {}
 
   private async validateBankGlAccount(
     tx: Prisma.TransactionClient,
@@ -408,5 +422,166 @@ export class ArReceiptsService {
     );
     const seq = Number(rows[0]?.count ?? 0) + 1;
     return `${likePrefix}${String(seq).padStart(6, '0')}`;
+  }
+
+  private async loadReceiptForOutput(id: string) {
+    const receipt = await this.prisma.arReceipt.findUnique({
+      where: { id },
+      include: {
+        customer: {
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            contactPerson: true,
+            email: true,
+            phone: true,
+            billingAddress: true,
+          },
+        },
+        currency: { select: { id: true, code: true, symbol: true } },
+        bankGlAccount: { select: { id: true, accountCode: true, name: true } },
+        createdBy: { select: { id: true, name: true } },
+        allocations: {
+          include: {
+            invoice: {
+              select: {
+                id: true,
+                invoiceNumber: true,
+                invoiceDate: true,
+                totalAmount: true,
+                job: { select: { jobNo: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+    if (!receipt) {
+      throw new NotFoundException(`AR receipt ${id} not found`);
+    }
+    return receipt;
+  }
+
+  private buildReceiptPdfFromRecord(
+    receipt: Awaited<ReturnType<ArReceiptsService['loadReceiptForOutput']>>,
+  ): { receiptNo: string; buffer: Buffer } {
+    const receiptNo = receipt.receiptNumber ?? `RCT-${receipt.id.slice(0, 8)}`;
+    const currencyCode = receipt.currency?.code ?? 'USD';
+    const bankAccountLabel = receipt.bankGlAccount
+      ? `${receipt.bankGlAccount.accountCode} - ${receipt.bankGlAccount.name}`
+      : '-';
+    const buffer = buildCustomerReceiptPdf({
+      receiptNumber: receiptNo,
+      receiptDate: receipt.receiptDate.toISOString().slice(0, 10),
+      status: receipt.status,
+      paymentMethod: receipt.paymentMethod,
+      referenceNo: receipt.referenceNo ?? undefined,
+      currencyCode,
+      totalAmount: Number(receipt.amount ?? 0).toFixed(2),
+      bankAccountLabel,
+      customerName: receipt.customer?.name ?? 'Customer',
+      customerCode: receipt.customer?.code ?? undefined,
+      customerAddress: receipt.customer?.billingAddress ?? undefined,
+      contactPerson: receipt.customer?.contactPerson ?? undefined,
+      customerEmail: receipt.customer?.email ?? undefined,
+      customerPhone: receipt.customer?.phone ?? undefined,
+      notes: receipt.notes ?? undefined,
+      preparedBy: receipt.createdBy?.name ?? undefined,
+      allocations: (receipt.allocations ?? []).map((a) => ({
+        invoiceNumber: a.invoice?.invoiceNumber ?? a.invoiceId,
+        jobNo: a.invoice?.job?.jobNo ?? '-',
+        invoiceDate: a.invoice?.invoiceDate
+          ? a.invoice.invoiceDate.toISOString().slice(0, 10)
+          : '-',
+        invoiceTotal: Number(a.invoice?.totalAmount ?? 0).toFixed(2),
+        allocatedAmount: Number(a.allocatedAmount ?? 0).toFixed(2),
+      })),
+    });
+    return { receiptNo, buffer };
+  }
+
+  async generateReceiptPdf(
+    id: string,
+  ): Promise<{ filename: string; buffer: Buffer }> {
+    const receipt = await this.loadReceiptForOutput(id);
+    const { receiptNo, buffer } = this.buildReceiptPdfFromRecord(receipt);
+    const safeName = receiptNo.replace(/[^A-Za-z0-9_.-]/g, '_');
+    return { filename: `${safeName}.pdf`, buffer };
+  }
+
+  async sendReceipt(id: string, actorId: string) {
+    const receipt = await this.loadReceiptForOutput(id);
+    if (receipt.status !== ArReceiptStatus.POSTED) {
+      throw new ConflictException(
+        `Only POSTED receipts can be sent to the customer`,
+      );
+    }
+
+    const recipientEmail = receipt.customer?.email?.trim() ?? '';
+    if (!isValidEmailAddress(recipientEmail)) {
+      throw new BadRequestException(
+        `Customer ${receipt.customer?.name ?? ''} does not have a valid email address`,
+      );
+    }
+
+    const { receiptNo, buffer } = this.buildReceiptPdfFromRecord(receipt);
+    const currencyCode = receipt.currency?.code ?? 'USD';
+    const amountStr = Number(receipt.amount ?? 0).toFixed(2);
+    const recipientName =
+      receipt.customer?.contactPerson ?? receipt.customer?.name ?? 'Customer';
+
+    if (this.emailProvider) {
+      const res = await this.emailProvider.sendEmail({
+        to: recipientEmail,
+        recipientName,
+        subject: `Payment Receipt ${receiptNo} - ${receipt.customer?.name ?? 'Apex Global Logistics'}`,
+        body: [
+          `Dear ${recipientName},`,
+          '',
+          `Thank you for your payment. Please find attached your official payment receipt ${receiptNo}.`,
+          '',
+          `Receipt Date: ${receipt.receiptDate.toISOString().slice(0, 10)}`,
+          `Payment Method: ${receipt.paymentMethod}`,
+          ...(receipt.referenceNo ? [`Reference No: ${receipt.referenceNo}`] : []),
+          `Amount Received: ${currencyCode} ${amountStr}`,
+          '',
+          'Please let us know if you have any questions.',
+        ].join('\n'),
+        idempotencyKey: `ar-receipt-send-${receipt.id}-${Date.now()}`,
+        attachments: [
+          {
+            filename: `${receiptNo}.pdf`,
+            contentType: 'application/pdf',
+            content: buffer,
+          },
+        ],
+      });
+
+      if (res.status === 'FAILED') {
+        this.logger.warn(
+          `Receipt ${receiptNo} email delivery failed: ${res.errorMessage ?? 'unknown error'}`,
+        );
+        throw new BadRequestException(
+          `Failed to email receipt ${receiptNo}: ${res.errorMessage ?? 'SMTP delivery error'}`,
+        );
+      }
+    }
+
+    await this.prisma.auditLog.create({
+      data: {
+        userId: actorId,
+        module: 'AR_RECEIPTS',
+        action: 'AR_RECEIPT_SENT',
+        description: `Sent AR receipt ${receiptNo} to ${recipientEmail}`,
+      },
+    });
+
+    return {
+      id: receipt.id,
+      receiptNumber: receiptNo,
+      sentTo: recipientEmail,
+      message: `Receipt ${receiptNo} sent to ${recipientEmail}.`,
+    };
   }
 }
