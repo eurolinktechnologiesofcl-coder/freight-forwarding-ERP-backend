@@ -210,7 +210,9 @@ export class CashBookService {
         );
       }
 
-      const postDate = entry.entryDate;
+      const postDate = PDC_TYPES.has(entry.entryType)
+        ? (entry.valueDate ?? entry.entryDate)
+        : entry.entryDate;
       const period = await lockAndValidateOpenPeriodByDate(
         tx,
         postDate,
@@ -615,7 +617,29 @@ export class CashBookService {
       }
 
       const stmtDate = new Date(dto.statementDate);
-      const glLines = await tx.journalEntryLine.findMany({
+      const futurePdcs =
+        typeof tx.cashBookEntry?.findMany === 'function'
+          ? await tx.cashBookEntry.findMany({
+              where: {
+                entryType: {
+                  in: [
+                    CashBookEntryType.PDC_RECEIPT,
+                    CashBookEntryType.PDC_PAYMENT,
+                  ],
+                },
+                valueDate: { gt: stmtDate },
+                journalEntryId: { not: null },
+              },
+              select: { journalEntryId: true },
+            })
+          : [];
+      const excludedJournalIds = new Set(
+        futurePdcs
+          .map((p) => p.journalEntryId)
+          .filter((id): id is string => Boolean(id)),
+      );
+
+      const rawGlLines = await tx.journalEntryLine.findMany({
         where: {
           accountId: dto.bankGlAccountId,
           journalEntry: {
@@ -635,6 +659,9 @@ export class CashBookService {
         },
         orderBy: { createdAt: 'asc' },
       });
+      const glLines = rawGlLines.filter(
+        (l) => !excludedJournalIds.has(l.journalEntryId),
+      );
 
       let bookBalance = 0;
       const lineInputs = glLines.map((l) => {
