@@ -81,6 +81,18 @@ export function buildCustomerReceiptPdf(data: CustomerReceiptPdfInput): Buffer {
     drawText(text, Math.max(marginX, rightX - approxWidth), yPos, size, bold, rgb);
   };
 
+  const drawCenteredText = (
+    text: string,
+    centerX: number,
+    yPos: number,
+    size = 9,
+    bold = false,
+    rgb: [number, number, number] = [0.06, 0.09, 0.16],
+  ) => {
+    const approxWidth = text.length * size * (bold ? 0.54 : 0.49);
+    drawText(text, centerX - approxWidth / 2, yPos, size, bold, rgb);
+  };
+
   const drawLine = (
     x1: number,
     y1: number,
@@ -121,21 +133,24 @@ export function buildCustomerReceiptPdf(data: CustomerReceiptPdfInput): Buffer {
     );
   };
 
-  // Header Logo & Company Info
-  const logoH = 44;
+  // Header Logo & Centered Company Info
+  const logoH = 42;
   const logoScale = logoH / APEX_LOGO_BBOX.height;
+  const logoW = APEX_LOGO_BBOX.width * logoScale;
   const logoX = marginX;
-  const logoY = 762;
+  const logoY = 763;
   const tx = logoX - APEX_LOGO_BBOX.minX * logoScale;
   const ty = logoY - APEX_LOGO_BBOX.minY * logoScale;
   commands.push(
     `q ${logoScale.toFixed(6)} 0 0 ${logoScale.toFixed(6)} ${tx.toFixed(2)} ${ty.toFixed(2)} cm /ApexLogo Do Q`,
   );
 
-  drawText('APEX GLOBAL LOGISTICS', marginX + 56, 792, 13, true, [0.06, 0.09, 0.16]);
-  drawText(
+  const badgeW = 140;
+  const headerMidX = (logoX + logoW + (rightEdge - badgeW)) / 2;
+  drawCenteredText('APEX GLOBAL LOGISTICS', headerMidX, 792, 13, true, [0.06, 0.09, 0.16]);
+  drawCenteredText(
     'Freight Forwarding & Supply Chain Solutions',
-    marginX + 56,
+    headerMidX,
     777,
     8.5,
     false,
@@ -143,8 +158,8 @@ export function buildCustomerReceiptPdf(data: CustomerReceiptPdfInput): Buffer {
   );
 
   // Title Badge
-  fillRect(rightEdge - 150, 772, 150, 30, [0.06, 0.09, 0.16]);
-  drawText('PAYMENT RECEIPT', rightEdge - 134, 783, 11, true, [1, 1, 1]);
+  fillRect(rightEdge - badgeW, 772, badgeW, 30, [0.06, 0.09, 0.16]);
+  drawCenteredText('PAYMENT RECEIPT', rightEdge - badgeW / 2, 783, 11, true, [1, 1, 1]);
 
   drawLine(marginX, 750, rightEdge, 750, 1.2, [1.0, 0.4, 0.0]);
 
