@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -120,6 +121,16 @@ export class PayrollController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.payrollService.submitPayrollRun(id, user.id);
+  }
+
+  @Delete('runs/:id')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions('payroll.process')
+  deleteDraftPayrollRun(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.payrollService.deleteDraftPayrollRun(id, user.id);
   }
 
   @Post('runs/:id/approve')

@@ -795,4 +795,38 @@ export class PayrollService {
       return posted;
     });
   }
+
+  async deleteDraftPayrollRun(id: string, actorId: string) {
+    const run = await this.prisma.payrollRun.findUnique({
+      where: { id },
+      select: { id: true, runNumber: true, status: true, month: true, year: true },
+    });
+    if (!run) {
+      throw new NotFoundException('Payroll run not found');
+    }
+    if (run.status !== PayrollRunStatus.DRAFT) {
+      throw new BadRequestException(
+        `Only DRAFT payroll runs can be deleted (current status: ${run.status})`,
+      );
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.payrollItem.deleteMany({
+        where: { payrollRunId: id },
+      });
+      await tx.payrollRun.delete({
+        where: { id },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId: actorId,
+          module: 'PAYROLL',
+          action: 'PAYROLL_RUN_DELETED',
+          description: `Deleted draft payroll run ${run.runNumber} (${run.month}/${run.year})`,
+        },
+      });
+    });
+
+    return { deleted: true, id: run.id, runNumber: run.runNumber };
+  }
 }
