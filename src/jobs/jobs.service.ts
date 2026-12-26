@@ -185,6 +185,12 @@ const JOB_INCLUDE = {
       totalBase: true,
     },
   },
+  additionalCosts: {
+    select: {
+      id: true,
+      amount: true,
+    },
+  },
 } satisfies Prisma.JobInclude;
 
 @Injectable()
