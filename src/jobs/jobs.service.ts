@@ -10,6 +10,7 @@ import {
   AccountType,
   ApBillStatus,
   ApprovalEntityType,
+  ArInvoiceStatus,
   CreditCheckResult,
   CreditHoldReleaseType,
   JobBudgetLineApprovalStatus,
@@ -172,6 +173,16 @@ const JOB_INCLUDE = {
       releasedBy: {
         select: { id: true, name: true },
       },
+    },
+  },
+  arInvoices: {
+    where: {
+      status: { in: [ArInvoiceStatus.POSTED, ArInvoiceStatus.SENT] },
+    },
+    select: {
+      id: true,
+      totalAmount: true,
+      totalBase: true,
     },
   },
 } satisfies Prisma.JobInclude;
