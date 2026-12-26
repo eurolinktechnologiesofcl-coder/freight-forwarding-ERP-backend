@@ -16,10 +16,12 @@ import {
   EMAIL_PROVIDER,
   type EmailProvider,
 } from '../notifications/email-provider.interface.js';
+import { ChangePasswordDto } from './dto/change-password.dto.js';
 import { ForgotPasswordDto } from './dto/forgot-password.dto.js';
 import { LoginDto } from './dto/login.dto.js';
 import { RefreshTokenDto } from './dto/refresh-token.dto.js';
 import { ResetPasswordDto } from './dto/reset-password.dto.js';
+import { UpdateMyProfileDto } from './dto/update-my-profile.dto.js';
 
 export interface LoginResponse {
   accessToken: string;
@@ -347,12 +349,15 @@ export class AuthService {
     id: string;
     name: string;
     email: string;
+    phone: string | null;
     roles: string[];
     permissions: string[];
   }> {
     const userRecord = await this.prisma.user.findUnique({
       where: { id: user.id },
       select: {
+        name: true,
+        phone: true,
         userRoles: {
           select: {
             role: {
@@ -382,8 +387,9 @@ export class AuthService {
 
     return {
       id: user.id,
-      name: user.name,
+      name: userRecord?.name ?? user.name,
       email: user.email,
+      phone: userRecord?.phone ?? null,
       roles: user.roles,
       permissions: Array.from(effectivePermissions).sort(),
     };
@@ -574,5 +580,77 @@ export class AuthService {
       message:
         'Password has been reset successfully. You can now log in with your new password.',
     };
+  }
+
+  async updateMyProfile(
+    user: { id: string; email: string; roles: string[] },
+    dto: UpdateMyProfileDto,
+  ) {
+    const updated = await this.prisma.user.update({
+      where: { id: user.id },
+      data: {
+        name: dto.name,
+        ...(dto.phone !== undefined ? { phone: dto.phone || null } : {}),
+      },
+      select: { id: true, name: true, email: true, phone: true },
+    });
+
+    await this.prisma.auditLog.create({
+      data: {
+        userId: user.id,
+        module: 'AUTH',
+        action: 'PROFILE_UPDATED',
+        description: `User ${updated.email} updated their profile`,
+      },
+    });
+
+    return {
+      id: updated.id,
+      name: updated.name,
+      email: updated.email,
+      phone: updated.phone,
+      roles: user.roles,
+    };
+  }
+
+  async changePassword(
+    user: { id: string; email: string },
+    dto: ChangePasswordDto,
+  ): Promise<{ message: string }> {
+    const record = await this.prisma.user.findUnique({
+      where: { id: user.id },
+      select: { id: true, email: true, passwordHash: true, isActive: true },
+    });
+    if (!record || !record.isActive) {
+      throw new UnauthorizedException('User account is inactive');
+    }
+
+    const valid = await bcrypt.compare(dto.currentPassword, record.passwordHash);
+    if (!valid) {
+      throw new UnauthorizedException('Current password is incorrect');
+    }
+    if (dto.newPassword === dto.currentPassword) {
+      throw new BadRequestException(
+        'New password must be different from your current password',
+      );
+    }
+
+    const newHash = await bcrypt.hash(dto.newPassword, 12);
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: record.id },
+        data: { passwordHash: newHash },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId: record.id,
+          module: 'AUTH',
+          action: 'PASSWORD_CHANGED',
+          description: `User ${record.email} changed their password`,
+        },
+      });
+    });
+
+    return { message: 'Password updated successfully.' };
   }
 }
