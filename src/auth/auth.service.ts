@@ -465,15 +465,16 @@ export class AuthService {
     const sendResult = await this.emailProvider.sendEmail({
       to: user.email,
       recipientName: user.name,
-      subject: 'APEX GLOBAL ERP — Password Reset OTP',
+      subject: 'Apex Global Logistics - Password Reset Verification',
       body: [
-        `Hello ${user.name || 'Admin'},`,
+        `Dear ${user.name || 'User'},`,
         '',
-        'We received a request to reset your APEX GLOBAL Freight ERP password.',
-        `Your 6-digit OTP code is: ${otp}`,
+        'You requested a password reset for your Apex Global Logistics account.',
         '',
-        'This OTP is valid for 10 minutes. Do not share this code with anyone.',
-        'If you did not request a password reset, you can safely ignore this email.',
+        `Verification Code: ${otp}`,
+        '',
+        'This verification code is valid for 10 minutes.',
+        'If you did not make this request, no further action is needed.',
       ].join('\n'),
       idempotencyKey: `pwd-reset-${user.id}-${Date.now()}`,
     });
