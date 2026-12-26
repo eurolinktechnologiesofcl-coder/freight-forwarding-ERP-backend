@@ -235,6 +235,39 @@ export class UsersService {
     });
   }
 
+  async deleteRole(id: string, actorId: string) {
+    const existing = await this.prisma.role.findUnique({
+      where: { id },
+      include: { _count: { select: { userRoles: true } } },
+    });
+    if (!existing) {
+      throw new NotFoundException(`Role ${id} not found`);
+    }
+    if (existing.name === 'System Administrator') {
+      throw new ConflictException('System Administrator role cannot be deleted');
+    }
+    if (existing._count.userRoles > 0) {
+      throw new ConflictException(
+        `Cannot delete role "${existing.name}" because ${existing._count.userRoles} user(s) are assigned to it`,
+      );
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.rolePermission.deleteMany({ where: { roleId: id } });
+      await tx.role.delete({ where: { id } });
+      await tx.auditLog.create({
+        data: {
+          userId: actorId,
+          module: 'ROLES',
+          action: 'ROLE_DELETED',
+          description: `Deleted role "${existing.name}"`,
+        },
+      });
+    });
+
+    return { id, deleted: true, name: existing.name };
+  }
+
   async assignRolePermissions(
     id: string,
     dto: AssignRolePermissionsDto,

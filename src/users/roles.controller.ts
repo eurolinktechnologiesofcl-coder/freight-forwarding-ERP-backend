@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   ParseUUIDPipe,
@@ -61,5 +62,14 @@ export class RolesController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.usersService.assignRolePermissions(id, dto, user.id);
+  }
+
+  @Delete(':id')
+  @RequirePermissions('roles.assign')
+  deleteRole(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.usersService.deleteRole(id, user.id);
   }
 }
