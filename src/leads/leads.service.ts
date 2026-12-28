@@ -929,22 +929,27 @@ export class LeadsService {
         recipientEmail: newLog.recipientEmail,
       });
 
-      const vars = this.buildTemplateVariables({
-        id: lead.id,
-        customerName: lead.customer_name,
-        contactPerson: lead.contact_person,
-        contactEmail: lead.contact_email,
-        contactPhone: lead.contact_phone,
-        origin: lead.origin,
-        destination: lead.destination,
-        mode: lead.mode,
-        cargoDescription: lead.cargo_description,
-        commodityDescription: lead.commodity_description,
-        weight: lead.weight,
-        packageCount: lead.package_count,
-        packageDimensions: lead.package_dimensions,
-        notes: lead.notes,
-      });
+      const vars = this.buildTemplateVariables(
+        {
+          id: lead.id,
+          customerName: lead.customer_name,
+          contactPerson: lead.contact_person,
+          contactEmail: lead.contact_email,
+          contactPhone: lead.contact_phone,
+          origin: lead.origin,
+          destination: lead.destination,
+          mode: lead.mode,
+          cargoDescription: lead.cargo_description,
+          commodityDescription: lead.commodity_description,
+          weight: lead.weight,
+          packageCount: lead.package_count,
+          packageDimensions: lead.package_dimensions,
+          notes: lead.notes,
+        },
+        { includeContactDetails: !prevLog.vendorId },
+      );
+
+      const rawBody = renderTemplateString(template.bodyTemplate, vars);
 
       return {
         logId: newLog.id,
@@ -955,7 +960,9 @@ export class LeadsService {
           0,
           500,
         ),
-        body: renderTemplateString(template.bodyTemplate, vars),
+        body: prevLog.vendorId
+          ? this.stripEmptyContactParens(rawBody)
+          : rawBody,
       } satisfies ClaimedLeadDispatch;
     });
 
@@ -1130,7 +1137,9 @@ export class LeadsService {
     matchedAgents: MatchedAgentResult[],
     excludePairs?: Set<string>,
   ) {
-    const templateVariables = this.buildTemplateVariables(lead);
+    const templateVariables = this.buildTemplateVariables(lead, {
+      includeContactDetails: false,
+    });
     const claims: ClaimedLeadDispatch[] = [];
     const warnings: string[] = [];
     let configurationError: string | null = null;
@@ -1185,9 +1194,8 @@ export class LeadsService {
             template.subjectTemplate,
             templateVariables,
           ).slice(0, 500),
-          body: renderTemplateString(
-            template.bodyTemplate,
-            templateVariables,
+          body: this.stripEmptyContactParens(
+            renderTemplateString(template.bodyTemplate, templateVariables),
           ),
         });
       }
@@ -1435,25 +1443,33 @@ export class LeadsService {
     return formatted.length > 0 ? formatted.join('; ') : 'N/A';
   }
 
-  private buildTemplateVariables(lead: {
-    id: string;
-    customerName: string;
-    contactPerson: string | null;
-    contactEmail: string | null;
-    contactPhone: string | null;
-    origin: string;
-    destination: string;
-    mode: TransportMode;
-    incoterm?: { code: string; name: string } | null;
-    cargoDescription: string | null;
-    commodityDescription?: string | null;
-    weight?: Prisma.Decimal | number | string | null;
-    packageCount?: number | null;
-    packageDimensions?: unknown;
-    country?: { name: string } | null;
-    state?: { name: string } | null;
-    notes: string | null;
-  }): Record<string, string> {
+  private stripEmptyContactParens(body: string): string {
+    return body.replace(/\s*\(\s*\/\s*\)/g, '').replace(/\s*\(\s*\)/g, '');
+  }
+
+  private buildTemplateVariables(
+    lead: {
+      id: string;
+      customerName: string;
+      contactPerson: string | null;
+      contactEmail: string | null;
+      contactPhone: string | null;
+      origin: string;
+      destination: string;
+      mode: TransportMode;
+      incoterm?: { code: string; name: string } | null;
+      cargoDescription: string | null;
+      commodityDescription?: string | null;
+      weight?: Prisma.Decimal | number | string | null;
+      packageCount?: number | null;
+      packageDimensions?: unknown;
+      country?: { name: string } | null;
+      state?: { name: string } | null;
+      notes: string | null;
+    },
+    options?: { includeContactDetails?: boolean },
+  ): Record<string, string> {
+    const includeContactDetails = options?.includeContactDetails ?? true;
     const territoryParts = [lead.country?.name, lead.state?.name].filter(
       (part): part is string => Boolean(part && part.trim()),
     );
@@ -1466,8 +1482,8 @@ export class LeadsService {
       leadId: lead.id,
       customerName: lead.customerName,
       contactPerson: lead.contactPerson ?? '',
-      contactEmail: lead.contactEmail ?? '',
-      contactPhone: lead.contactPhone ?? '',
+      contactEmail: includeContactDetails ? (lead.contactEmail ?? '') : '',
+      contactPhone: includeContactDetails ? (lead.contactPhone ?? '') : '',
       origin: lead.origin,
       destination: lead.destination,
       matchingTerritory: territoryParts.length > 0 ? territoryParts.join(', ') : 'N/A',
