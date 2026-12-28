@@ -182,6 +182,27 @@ const QUOTATION_LIST_SELECT = {
       status: true,
       isLocked: true,
       currency: { select: { id: true, code: true, decimalPlaces: true } },
+      approvalRequests: {
+        orderBy: [{ createdAt: 'desc' }],
+        take: 1,
+        select: {
+          id: true,
+          status: true,
+          updatedAt: true,
+          actions: {
+            where: { action: 'REJECTED' },
+            orderBy: [{ createdAt: 'desc' }],
+            take: 1,
+            select: {
+              id: true,
+              action: true,
+              comment: true,
+              createdAt: true,
+              actor: { select: { id: true, name: true, email: true } },
+            },
+          },
+        },
+      },
     },
   },
   _count: {
@@ -269,6 +290,27 @@ const QUOTATION_DETAIL_SELECT = {
           versionNo: true,
           status: true,
           isLocked: true,
+        },
+      },
+      approvalRequests: {
+        orderBy: [{ createdAt: 'desc' }],
+        take: 1,
+        select: {
+          id: true,
+          status: true,
+          updatedAt: true,
+          actions: {
+            where: { action: 'REJECTED' },
+            orderBy: [{ createdAt: 'desc' }],
+            take: 1,
+            select: {
+              id: true,
+              action: true,
+              comment: true,
+              createdAt: true,
+              actor: { select: { id: true, name: true, email: true } },
+            },
+          },
         },
       },
       lines: {
