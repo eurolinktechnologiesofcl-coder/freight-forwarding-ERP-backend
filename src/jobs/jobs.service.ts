@@ -285,6 +285,7 @@ export class JobsService {
           jobNo: true,
           customerId: true,
           currencyId: true,
+          exchangeRateSnapshot: true,
           budgetRevenueTotal: true,
           closureStatus: true,
           operationalStatus: true,
@@ -313,25 +314,76 @@ export class JobsService {
         },
       });
 
-      const unbilledAgg = await tx.job.aggregate({
-        where: {
-          customerId: locked.customerId,
-          id: { not: locked.id },
-          arBillingStatus: 'UNBILLED',
-          closureStatus: 'OPEN',
-          operationalStatus: { not: 'CANCELLED' },
-        },
-        _sum: {
-          budgetRevenueTotal: true,
-        },
-      });
+      const targetCurrencyId = creditProfile?.currencyId ?? locked.currencyId;
+
+      const toTargetAmount = (
+        amount: Prisma.Decimal | string | number | null | undefined,
+        jobCurrencyId: string,
+        exchangeRateSnapshot: Prisma.Decimal | string | number | null | undefined,
+      ): Prisma.Decimal => {
+        const dec = new Prisma.Decimal(amount ?? 0);
+        if (jobCurrencyId === targetCurrencyId) {
+          return dec;
+        }
+        const fx = Number(exchangeRateSnapshot ?? 1);
+        const rate = Number.isFinite(fx) && fx > 0 ? fx : 1;
+        return dec.mul(rate);
+      };
+
+      const unbilledJobRows =
+        typeof tx.job.findMany === 'function'
+          ? await tx.job.findMany({
+              where: {
+                customerId: locked.customerId,
+                id: { not: locked.id },
+                arBillingStatus: 'UNBILLED',
+                closureStatus: 'OPEN',
+                operationalStatus: { not: 'CANCELLED' },
+              },
+              select: {
+                currencyId: true,
+                exchangeRateSnapshot: true,
+                budgetRevenueTotal: true,
+              },
+            })
+          : undefined;
+
+      let unbilledJobsAmount: Prisma.Decimal;
+      if (Array.isArray(unbilledJobRows)) {
+        unbilledJobsAmount = unbilledJobRows.reduce(
+          (sum, row) =>
+            sum.add(
+              toTargetAmount(
+                row.budgetRevenueTotal,
+                row.currencyId,
+                row.exchangeRateSnapshot,
+              ),
+            ),
+          new Prisma.Decimal(0),
+        );
+      } else {
+        const unbilledAgg = await tx.job.aggregate({
+          where: {
+            customerId: locked.customerId,
+            id: { not: locked.id },
+            arBillingStatus: 'UNBILLED',
+            closureStatus: 'OPEN',
+            operationalStatus: { not: 'CANCELLED' },
+          },
+          _sum: {
+            budgetRevenueTotal: true,
+          },
+        });
+        unbilledJobsAmount = new Prisma.Decimal(
+          unbilledAgg._sum.budgetRevenueTotal ?? 0,
+        );
+      }
 
       const openInvoicesAmount = new Prisma.Decimal(0);
-      const unbilledJobsAmount = new Prisma.Decimal(
-        unbilledAgg._sum.budgetRevenueTotal ?? 0,
-      );
-      const newJobBudgetAmount = new Prisma.Decimal(
-        locked.budgetRevenueTotal ?? 0,
+      const newJobBudgetAmount = toTargetAmount(
+        locked.budgetRevenueTotal,
+        locked.currencyId,
+        locked.exchangeRateSnapshot,
       );
       const creditLimitSnapshot = new Prisma.Decimal(
         creditProfile?.creditLimit ?? 0,
