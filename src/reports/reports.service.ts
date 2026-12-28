@@ -888,6 +888,8 @@ export class ReportsService {
   }
 
   async getArReport(filters: ArReportFilterDto) {
+    const isPostedOrSentInvoice = (status: ArInvoiceStatus): boolean =>
+      status === ArInvoiceStatus.POSTED || status === ArInvoiceStatus.SENT;
     const reportType = filters.reportType ?? ArReportType.MASTER_LISTING;
     const asOfDate = filters.asOfDate
       ? new Date(filters.asOfDate)
@@ -1151,7 +1153,7 @@ export class ReportsService {
 
       for (const inv of invoices) {
         if (
-          inv.status !== ArInvoiceStatus.POSTED ||
+          !isPostedOrSentInvoice(inv.status) ||
           !inDateRange(inv.invoiceDate)
         ) {
           continue;
@@ -1248,7 +1250,7 @@ export class ReportsService {
 
     if (reportType === ArReportType.SOA_OUTSTANDING) {
       const rows = invoices
-        .filter((inv) => inv.status === ArInvoiceStatus.POSTED)
+        .filter((inv) => isPostedOrSentInvoice(inv.status))
         .map((inv) => {
           const allocatedTx = inv.allocations.reduce(
             (s, a) => s + Number(a.allocatedAmount),
@@ -1317,7 +1319,7 @@ export class ReportsService {
       >();
 
       for (const inv of invoices) {
-        if (inv.status !== ArInvoiceStatus.POSTED) continue;
+        if (!isPostedOrSentInvoice(inv.status)) continue;
         if (mode === ArAgeingMode.AS_ON_DATE && inv.invoiceDate > asOfDate) {
           continue;
         }
@@ -1392,7 +1394,7 @@ export class ReportsService {
     };
 
     for (const inv of invoices) {
-      if (inv.status === ArInvoiceStatus.POSTED) {
+      if (isPostedOrSentInvoice(inv.status)) {
         ensure(inv.customerId).invoiced += Number(inv.totalBase);
       }
     }
