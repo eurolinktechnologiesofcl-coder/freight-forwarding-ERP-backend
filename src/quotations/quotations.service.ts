@@ -164,7 +164,13 @@ const QUOTATION_LIST_SELECT = {
       incoterm: { select: { id: true, code: true, name: true } },
       originPort: { select: { id: true, code: true, name: true } },
       destinationPort: { select: { id: true, code: true, name: true } },
-      lead: { select: { id: true, customerName: true } },
+      lead: {
+        select: {
+          id: true,
+          customerName: true,
+          operationsDetails: true,
+        },
+      },
     },
   },
   currentVersion: {
@@ -241,7 +247,13 @@ const QUOTATION_DETAIL_SELECT = {
       incoterm: { select: { id: true, code: true, name: true } },
       originPort: { select: { id: true, code: true, name: true } },
       destinationPort: { select: { id: true, code: true, name: true } },
-      lead: { select: { id: true, customerName: true } },
+      lead: {
+        select: {
+          id: true,
+          customerName: true,
+          operationsDetails: true,
+        },
+      },
     },
   },
   createdBy: {

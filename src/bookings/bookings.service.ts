@@ -100,6 +100,24 @@ const bookingInclude = {
           quotationNo: true,
           status: true,
           enquiryId: true,
+          enquiry: {
+            select: {
+              id: true,
+              enquiryNo: true,
+              cargoDescription: true,
+              commodityDescription: true,
+              weight: true,
+              packageCount: true,
+              packageDimensions: true,
+              lead: {
+                select: {
+                  id: true,
+                  customerName: true,
+                  operationsDetails: true,
+                },
+              },
+            },
+          },
         },
       },
     },
