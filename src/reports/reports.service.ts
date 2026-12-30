@@ -103,8 +103,16 @@ export class ReportsService {
         : {}),
     };
 
+    const leadWhere = {
+      ...(dateRange ? { createdAt: dateRange } : {}),
+      ...(filters.customerId
+        ? { enquiry: { customerId: filters.customerId } }
+        : {}),
+    };
+
     const [
       config,
+      leads,
       enquiries,
       quotations,
       pendingApprovals,
@@ -115,6 +123,10 @@ export class ReportsService {
       this.prisma.accountingConfig.findFirst({
         where: { isActive: true },
         include: { baseCurrency: { select: { code: true } } },
+      }),
+      this.prisma.lead.findMany({
+        where: leadWhere,
+        select: { id: true, status: true },
       }),
       this.prisma.salesEnquiry.findMany({
         where: enquiryWhere,
@@ -180,6 +192,13 @@ export class ReportsService {
     ]);
 
     const baseCurrencyCode = config?.baseCurrency.code ?? 'USD';
+
+    const openLeads = leads.filter(
+      (l) => l.status !== 'CONVERTED' && l.status !== 'ARCHIVED',
+    ).length;
+    const convertedLeads = leads.filter(
+      (l) => l.status === 'CONVERTED',
+    ).length;
 
     const openEnquiries = enquiries.filter(
       (e) => e.status === EnquiryStatus.OPEN,
@@ -301,6 +320,9 @@ export class ReportsService {
     return {
       baseCurrencyCode,
       commercial: {
+        totalLeads: leads.length,
+        openLeads,
+        convertedLeads,
         totalEnquiries: enquiries.length,
         openEnquiries,
         quotedEnquiries,
