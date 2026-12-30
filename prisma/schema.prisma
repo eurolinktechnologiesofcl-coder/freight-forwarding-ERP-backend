@@ -1295,6 +1295,7 @@ model Lead {
   weight               Decimal?      @db.Decimal(18, 3)
   packageCount         Int?          @map("package_count")
   packageDimensions    Json?         @map("package_dimensions")
+  operationsDetails    Json?         @map("operations_details")
   notes                String?       @db.Text
   countryId            String        @map("country_id") @db.Uuid
   stateId              String?       @map("state_id") @db.Uuid

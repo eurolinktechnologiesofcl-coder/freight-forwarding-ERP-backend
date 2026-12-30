@@ -7,6 +7,7 @@ import {
   IsInt,
   IsNotEmpty,
   IsNumber,
+  IsObject,
   IsOptional,
   IsString,
   IsUUID,
@@ -122,6 +123,11 @@ export class UpdateLeadDto {
   @ValidateNested({ each: true })
   @Type(() => PackageDimensionItemDto)
   packageDimensions?: PackageDimensionItemDto[] | null;
+
+  @IsOptional()
+  @ValidateIf((_, value: unknown) => value !== null)
+  @IsObject()
+  operationsDetails?: Record<string, unknown> | null;
 
   @IsOptional()
   @Transform(({ value }: { value: unknown }) =>

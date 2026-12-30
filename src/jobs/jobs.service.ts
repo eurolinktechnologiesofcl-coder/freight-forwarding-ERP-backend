@@ -55,6 +55,17 @@ const JOB_INCLUDE = {
             select: {
               id: true,
               quotationNo: true,
+              enquiry: {
+                select: {
+                  id: true,
+                  lead: {
+                    select: {
+                      id: true,
+                      operationsDetails: true,
+                    },
+                  },
+                },
+              },
             },
           },
         },

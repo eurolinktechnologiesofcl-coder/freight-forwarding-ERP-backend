@@ -78,6 +78,7 @@ interface LockedLeadRow {
   weight: Prisma.Decimal | null;
   package_count: number | null;
   package_dimensions: Prisma.JsonValue | null;
+  operations_details: Prisma.JsonValue | null;
   notes: string | null;
   country_id: string;
   state_id: string | null;
@@ -128,6 +129,7 @@ const LEAD_SELECT = {
   weight: true,
   packageCount: true,
   packageDimensions: true,
+  operationsDetails: true,
   notes: true,
   countryId: true,
   stateId: true,
@@ -233,6 +235,12 @@ export class LeadsService {
               : dto.packageDimensions === null
                 ? Prisma.JsonNull
                 : (dto.packageDimensions as unknown as Prisma.InputJsonValue),
+          operationsDetails:
+            dto.operationsDetails === undefined
+              ? undefined
+              : dto.operationsDetails === null
+                ? Prisma.JsonNull
+                : (dto.operationsDetails as unknown as Prisma.InputJsonValue),
           notes: dto.notes ?? null,
           countryId,
           stateId,
@@ -570,6 +578,14 @@ export class LeadsService {
             : locked.package_dimensions === null
               ? Prisma.JsonNull
               : (locked.package_dimensions as Prisma.InputJsonValue),
+        operationsDetails:
+          dto.operationsDetails !== undefined
+            ? dto.operationsDetails === null
+              ? Prisma.JsonNull
+              : (dto.operationsDetails as unknown as Prisma.InputJsonValue)
+            : locked.operations_details === null
+              ? Prisma.JsonNull
+              : (locked.operations_details as Prisma.InputJsonValue),
         notes: dto.notes !== undefined ? dto.notes : locked.notes,
         countryId: nextCountryId,
         stateId: nextStateId,
@@ -601,6 +617,7 @@ export class LeadsService {
         weight: locked.weight,
         packageCount: locked.package_count,
         packageDimensions: locked.package_dimensions,
+        operationsDetails: locked.operations_details,
         notes: locked.notes,
         countryId: locked.country_id,
         stateId: locked.state_id,
@@ -950,6 +967,9 @@ export class LeadsService {
       );
 
       const rawBody = renderTemplateString(template.bodyTemplate, vars);
+      const opsBlock = prevLog.vendorId
+        ? this.formatOperationsDetailsForEmail(lead.operations_details)
+        : '';
 
       return {
         logId: newLog.id,
@@ -961,7 +981,7 @@ export class LeadsService {
           500,
         ),
         body: prevLog.vendorId
-          ? this.stripEmptyContactParens(rawBody)
+          ? `${this.stripEmptyContactParens(rawBody)}${opsBlock}`
           : rawBody,
       } satisfies ClaimedLeadDispatch;
     });
@@ -1130,6 +1150,7 @@ export class LeadsService {
       weight?: Prisma.Decimal | number | string | null;
       packageCount?: number | null;
       packageDimensions?: unknown;
+      operationsDetails?: unknown;
       country?: { name: string } | null;
       state?: { name: string } | null;
       notes: string | null;
@@ -1140,6 +1161,9 @@ export class LeadsService {
     const templateVariables = this.buildTemplateVariables(lead, {
       includeContactDetails: false,
     });
+    const opsBlock = this.formatOperationsDetailsForEmail(
+      lead.operationsDetails,
+    );
     const claims: ClaimedLeadDispatch[] = [];
     const warnings: string[] = [];
     let configurationError: string | null = null;
@@ -1194,9 +1218,9 @@ export class LeadsService {
             template.subjectTemplate,
             templateVariables,
           ).slice(0, 500),
-          body: this.stripEmptyContactParens(
+          body: `${this.stripEmptyContactParens(
             renderTemplateString(template.bodyTemplate, templateVariables),
-          ),
+          )}${opsBlock}`,
         });
       }
     }
@@ -1447,6 +1471,72 @@ export class LeadsService {
     return body.replace(/\s*\(\s*\/\s*\)/g, '').replace(/\s*\(\s*\)/g, '');
   }
 
+  private formatOperationsDetailsForEmail(raw: unknown): string {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return '';
+    }
+    const obj = raw as Record<string, unknown>;
+    const labels: Array<[string, string]> = [
+      ['carrierName', 'Carrier'],
+      ['carrierBookingReference', 'Booking / BL / AWB No'],
+      ['currencyCode', 'Currency'],
+      ['vesselFlightNo', 'Vessel / Airline / Flight No'],
+      ['voyage', 'Voyage / Trip No'],
+      ['etd', 'ETD'],
+      ['eta', 'ETA'],
+      ['bookingStatus', 'Booking Status'],
+      ['tradeDirection', 'Trade Direction'],
+      ['loadType', 'Load Type'],
+      ['fileNumber', 'File Number'],
+      ['mrnNo', 'MRN No'],
+      ['freightTerm', 'Freight Term'],
+      ['notifyParty', 'Notify Party'],
+      ['billOfEntryNo', 'Bill of Entry No'],
+      ['transporterName', 'Transporter Name'],
+      ['vehicleNumber', 'Vehicle Number'],
+      ['driverName', 'Driver Name'],
+      ['driverContactNumber', 'Driver Phone'],
+      ['containerNumber', 'Container Number'],
+      ['containerTypeLabel', 'Container Type'],
+      ['sealNumber', 'Seal Number'],
+      ['pickupDateTime', 'Pickup Date/Time'],
+      ['stuffingDateTime', 'Stuffing Date/Time'],
+      ['transportCompletionDateTime', 'Delivered Date/Time'],
+    ];
+    const lines: string[] = [];
+    for (const [key, label] of labels) {
+      const val = obj[key];
+      if (typeof val === 'string' && val.trim()) {
+        lines.push(`${label}: ${val.trim()}`);
+      }
+    }
+    const bl = obj.blAwbDetails;
+    if (bl && typeof bl === 'object' && !Array.isArray(bl)) {
+      const blObj = bl as Record<string, unknown>;
+      const blLabels: Array<[string, string]> = [
+        ['mawbNo', 'MAWB No'],
+        ['dvCarriage', 'D.V. Carriage'],
+        ['dvCustoms', 'D.V. Customs'],
+        ['totalPackages', 'Total Packages (AWB)'],
+        ['handlingInfo', 'Handling Info'],
+        ['accountingInfo', 'Accounting Info'],
+        ['shippingInfo', 'Shipping Info'],
+        ['mblNo', 'MBL No'],
+        ['blType', 'BL Type'],
+        ['doType', 'DO Type'],
+        ['boardStatus', 'Board Status'],
+      ];
+      for (const [key, label] of blLabels) {
+        const val = blObj[key];
+        if (typeof val === 'string' && val.trim()) {
+          lines.push(`${label}: ${val.trim()}`);
+        }
+      }
+    }
+    if (lines.length === 0) return '';
+    return `\n\n--- Operational & Transport Details ---\n${lines.join('\n')}`;
+  }
+
   private buildTemplateVariables(
     lead: {
       id: string;
@@ -1463,6 +1553,7 @@ export class LeadsService {
       weight?: Prisma.Decimal | number | string | null;
       packageCount?: number | null;
       packageDimensions?: unknown;
+      operationsDetails?: unknown;
       country?: { name: string } | null;
       state?: { name: string } | null;
       notes: string | null;
@@ -1525,6 +1616,7 @@ export class LeadsService {
         weight,
         package_count,
         package_dimensions,
+        operations_details,
         notes,
         country_id,
         state_id,
