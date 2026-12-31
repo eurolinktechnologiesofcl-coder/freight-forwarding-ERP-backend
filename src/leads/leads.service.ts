@@ -275,12 +275,20 @@ export class LeadsService {
         cityId,
       });
 
+      const selectedVendorSet =
+        dto.selectedVendorIds !== undefined
+          ? new Set(dto.selectedVendorIds)
+          : null;
+      const agentsToNotify = selectedVendorSet
+        ? matchedAgents.filter((a) => selectedVendorSet.has(a.vendorId))
+        : matchedAgents;
+
       const { claims, warnings, configurationError } =
-        matchedAgents.length > 0
+        agentsToNotify.length > 0
           ? await this.claimMatchedAgentDispatchesInTx(
               tx,
               created,
-              matchedAgents,
+              agentsToNotify,
             )
           : { claims: [], warnings: [], configurationError: null };
 
@@ -668,7 +676,9 @@ export class LeadsService {
         afterDiff.stateId !== undefined ||
         afterDiff.cityId !== undefined ||
         locked.status === LeadStatus.NEW ||
-        locked.status === LeadStatus.NO_AGENT_MATCH;
+        locked.status === LeadStatus.NO_AGENT_MATCH ||
+        (dto.selectedVendorIds !== undefined &&
+          dto.selectedVendorIds.length > 0);
 
       if (!shouldNotifyMatchedAgents) {
         return {
@@ -685,7 +695,15 @@ export class LeadsService {
         cityId: updated.cityId,
       });
 
-      if (matchedAgents.length === 0) {
+      const selectedVendorSet =
+        dto.selectedVendorIds !== undefined
+          ? new Set(dto.selectedVendorIds)
+          : null;
+      const agentsToNotify = selectedVendorSet
+        ? matchedAgents.filter((a) => selectedVendorSet.has(a.vendorId))
+        : matchedAgents;
+
+      if (agentsToNotify.length === 0) {
         return {
           lead: updated,
           claims: [] as ClaimedLeadDispatch[],
@@ -707,7 +725,7 @@ export class LeadsService {
       const dispatchPlan = await this.claimMatchedAgentDispatchesInTx(
         tx,
         updated,
-        matchedAgents,
+        agentsToNotify,
         alreadyNotified,
       );
 

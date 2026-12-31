@@ -150,4 +150,9 @@ export class CreateLeadDto {
   @IsOptional()
   @IsUUID()
   assignedToId?: string | null;
+
+  @IsOptional()
+  @IsArray()
+  @IsUUID(undefined, { each: true })
+  selectedVendorIds?: string[];
 }
