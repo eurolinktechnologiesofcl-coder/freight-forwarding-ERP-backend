@@ -71,6 +71,8 @@ interface LockedCustomerRow {
   potential: string | null;
   handled_by: string | null;
   sales_coordinator: string | null;
+  sales_person_id: string | null;
+  sales_person_name: string | null;
   import_help_desk: string | null;
   export_help_desk: string | null;
   po_box: string | null;
@@ -117,6 +119,11 @@ const CUSTOMER_SELECT = {
   potential: true,
   handledBy: true,
   salesCoordinator: true,
+  salesPersonId: true,
+  salesPersonName: true,
+  salesPerson: {
+    select: { id: true, userCode: true, name: true, email: true },
+  },
   importHelpDesk: true,
   exportHelpDesk: true,
   poBox: true,
@@ -220,6 +227,28 @@ const CREDIT_PROFILE_SELECT = {
 export class CustomersService {
   constructor(private readonly prisma: PrismaService) {}
 
+  async listSalesPersons() {
+    return this.prisma.user.findMany({
+      where: {
+        isActive: true,
+        userRoles: {
+          some: {
+            role: {
+              name: { contains: 'sales', mode: 'insensitive' },
+            },
+          },
+        },
+      },
+      orderBy: [{ name: 'asc' }, { email: 'asc' }],
+      select: {
+        id: true,
+        userCode: true,
+        name: true,
+        email: true,
+      },
+    });
+  }
+
   async createCustomer(dto: CreateCustomerDto, actorId: string) {
     const code = dto.code.trim().toUpperCase();
     const name = dto.name.trim();
@@ -244,6 +273,8 @@ export class CustomersService {
     const potential = dto.potential ?? null;
     const handledBy = dto.handledBy ?? null;
     const salesCoordinator = dto.salesCoordinator ?? null;
+    const salesPersonId = dto.salesPersonId || null;
+    let salesPersonName = dto.salesPersonName.trim();
     const importHelpDesk = dto.importHelpDesk ?? null;
     const exportHelpDesk = dto.exportHelpDesk ?? null;
     const poBox = dto.poBox ?? null;
@@ -259,6 +290,21 @@ export class CustomersService {
           cityId,
           defaultCurrencyId,
         });
+
+        if (salesPersonId) {
+          const sp = await tx.user.findFirst({
+            where: { id: salesPersonId, isActive: true },
+            select: { id: true, name: true },
+          });
+          if (!sp) {
+            throw new UnprocessableEntityException(
+              `Active salesperson user ${salesPersonId} not found`,
+            );
+          }
+          if (!salesPersonName) {
+            salesPersonName = sp.name;
+          }
+        }
 
         const existing = await tx.customer.findUnique({
           where: { code },
@@ -292,6 +338,8 @@ export class CustomersService {
             potential,
             handledBy,
             salesCoordinator,
+            salesPersonId,
+            salesPersonName,
             importHelpDesk,
             exportHelpDesk,
             poBox,
@@ -482,6 +530,8 @@ export class CustomersService {
             potential,
             handled_by,
             sales_coordinator,
+            sales_person_id,
+            sales_person_name,
             import_help_desk,
             export_help_desk,
             po_box,
@@ -526,6 +576,18 @@ export class CustomersService {
           if (duplicate && duplicate.id !== id) {
             throw new ConflictException(
               `Customer with code ${nextCode} already exists`,
+            );
+          }
+        }
+
+        if (dto.salesPersonId) {
+          const sp = await tx.user.findFirst({
+            where: { id: dto.salesPersonId, isActive: true },
+            select: { id: true, name: true },
+          });
+          if (!sp) {
+            throw new UnprocessableEntityException(
+              `Active salesperson user ${dto.salesPersonId} not found`,
             );
           }
         }
@@ -580,6 +642,14 @@ export class CustomersService {
             dto.salesCoordinator !== undefined
               ? dto.salesCoordinator
               : locked.sales_coordinator,
+          salesPersonId:
+            dto.salesPersonId !== undefined
+              ? dto.salesPersonId || null
+              : locked.sales_person_id,
+          salesPersonName:
+            dto.salesPersonName !== undefined
+              ? dto.salesPersonName.trim()
+              : locked.sales_person_name,
           importHelpDesk:
             dto.importHelpDesk !== undefined
               ? dto.importHelpDesk
@@ -614,6 +684,8 @@ export class CustomersService {
           potential: locked.potential,
           handledBy: locked.handled_by,
           salesCoordinator: locked.sales_coordinator,
+          salesPersonId: locked.sales_person_id,
+          salesPersonName: locked.sales_person_name,
           importHelpDesk: locked.import_help_desk,
           exportHelpDesk: locked.export_help_desk,
           poBox: locked.po_box,

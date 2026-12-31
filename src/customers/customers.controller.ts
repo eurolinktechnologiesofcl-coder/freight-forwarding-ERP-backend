@@ -38,6 +38,12 @@ export class CustomersController {
     return this.customersService.listCustomers(query);
   }
 
+  @Get('sales-persons')
+  @RequirePermissions('customers.read')
+  listSalesPersons() {
+    return this.customersService.listSalesPersons();
+  }
+
   @Get(':id')
   @RequirePermissions('customers.read')
   getCustomerById(@Param('id', ParseUUIDPipe) id: string) {

@@ -9,6 +9,7 @@ import {
   IsUUID,
   MaxLength,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import {
@@ -156,6 +157,19 @@ export class CreateCustomerDto {
   @IsString()
   @MaxLength(100)
   salesCoordinator?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_: unknown, value: unknown) => value !== null && value !== '')
+  @IsUUID()
+  salesPersonId?: string | null;
+
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(150)
+  salesPersonName!: string;
 
   @IsOptional()
   @Transform(({ value }: { value: unknown }) =>

@@ -49,6 +49,7 @@ model User {
   closedAccountingPeriods      AccountingPeriod[]       @relation("AccountingPeriodClosedBy")
   reopenedAccountingPeriods    AccountingPeriod[]       @relation("AccountingPeriodReopenedBy")
   createdCustomers             Customer[]               @relation("CustomerCreatedBy")
+  salesCustomers               Customer[]               @relation("CustomerSalesPerson")
   holdCreditProfiles           CustomerCreditProfile[]  @relation("CreditProfileHoldBy")
   releasedCreditProfiles       CustomerCreditProfile[]  @relation("CreditProfileReleasedBy")
   updatedCreditProfiles        CustomerCreditProfile[]  @relation("CreditProfileUpdatedBy")
@@ -809,6 +810,8 @@ model Customer {
   potential         String?  @db.VarChar(50)
   handledBy         String?  @map("handled_by") @db.VarChar(100)
   salesCoordinator  String?  @map("sales_coordinator") @db.VarChar(100)
+  salesPersonId     String?  @map("sales_person_id") @db.Uuid
+  salesPersonName   String?  @map("sales_person_name") @db.VarChar(150)
   importHelpDesk    String?  @map("import_help_desk") @db.VarChar(100)
   exportHelpDesk    String?  @map("export_help_desk") @db.VarChar(100)
   poBox             String?  @map("po_box") @db.VarChar(50)
@@ -824,6 +827,7 @@ model Customer {
   city              City?                  @relation(fields: [cityId], references: [id], onDelete: Restrict)
   defaultCurrency   Currency?              @relation(fields: [defaultCurrencyId], references: [id], onDelete: Restrict)
   createdBy         User?                  @relation("CustomerCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  salesPerson       User?                  @relation("CustomerSalesPerson", fields: [salesPersonId], references: [id], onDelete: SetNull)
   creditProfile     CustomerCreditProfile?
   contacts          CustomerContact[]
   activities        CustomerActivity[]
@@ -843,6 +847,7 @@ model Customer {
   @@index([name])
   @@index([isActive])
   @@index([countryId])
+  @@index([salesPersonId])
   @@map("customers")
 }
 
