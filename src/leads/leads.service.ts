@@ -97,7 +97,8 @@ export interface MatchedAgentResult {
   emails: string[];
   matchedCoverages: Array<{
     id: string;
-    countryId: string;
+    allCountries: boolean;
+    countryId: string | null;
     stateId: string | null;
     cityId: string | null;
   }>;
@@ -1341,6 +1342,7 @@ export class LeadsService {
     location: { countryId: string; stateId: string | null; cityId: string | null },
   ): Promise<MatchedAgentResult[]> {
     const coverageOr: Prisma.VendorCoverageWhereInput[] = [
+      { allCountries: true },
       { countryId: location.countryId },
     ];
 
@@ -1368,7 +1370,13 @@ export class LeadsService {
         },
         coverages: {
           where: { isActive: true, OR: coverageOr },
-          select: { id: true, countryId: true, stateId: true, cityId: true },
+          select: {
+            id: true,
+            allCountries: true,
+            countryId: true,
+            stateId: true,
+            cityId: true,
+          },
         },
       },
     });

@@ -1,8 +1,13 @@
-import { IsOptional, IsUUID } from 'class-validator';
+import { IsBoolean, IsOptional, IsUUID, ValidateIf } from 'class-validator';
 
 export class CreateVendorCoverageDto {
+  @IsOptional()
+  @IsBoolean()
+  allCountries?: boolean;
+
+  @ValidateIf((o) => !o.allCountries)
   @IsUUID()
-  countryId!: string;
+  countryId?: string | null;
 
   @IsOptional()
   @IsUUID()

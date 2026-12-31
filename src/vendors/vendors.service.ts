@@ -97,7 +97,8 @@ interface LockedVendorEmailRow {
 interface LockedVendorCoverageRow {
   id: string;
   vendor_id: string;
-  country_id: string;
+  all_countries: boolean;
+  country_id: string | null;
   state_id: string | null;
   city_id: string | null;
   is_active: boolean;
@@ -166,6 +167,7 @@ const VENDOR_SUMMARY_SELECT = {
     orderBy: [{ createdAt: 'asc' }],
     select: {
       id: true,
+      allCountries: true,
       countryId: true,
       stateId: true,
       cityId: true,
@@ -1383,17 +1385,26 @@ export class VendorsService {
     dto: CreateVendorCoverageDto,
     actorId: string,
   ) {
-    const countryId = dto.countryId;
-    const stateId = dto.stateId ?? null;
-    const cityId = dto.cityId ?? null;
+    const allCountries = dto.allCountries === true;
+    const countryId = allCountries ? null : (dto.countryId ?? null);
+    const stateId = allCountries ? null : (dto.stateId ?? null);
+    const cityId = allCountries ? null : (dto.cityId ?? null);
+
+    if (!allCountries && !countryId) {
+      throw new UnprocessableEntityException(
+        'countryId is required unless allCountries is true',
+      );
+    }
 
     return this.prisma.$transaction(async (tx) => {
-      await this.lockAndValidateVendorReferences(tx, {
-        countryId,
-        stateId,
-        cityId,
-        defaultCurrencyId: null,
-      });
+      if (!allCountries && countryId) {
+        await this.lockAndValidateVendorReferences(tx, {
+          countryId,
+          stateId,
+          cityId,
+          defaultCurrencyId: null,
+        });
+      }
       const vendor = await this.lockVendorForUpdate(tx, vendorId);
       if (!vendor.is_active) {
         throw new UnprocessableEntityException(`Vendor ${vendorId} is inactive`);
@@ -1403,11 +1414,13 @@ export class VendorsService {
         SELECT pg_advisory_xact_lock(hashtext(${`vendor_coverage:${vendorId}`}))
       `;
       const coverages = await this.lockVendorCoveragesForUpdate(tx, vendorId);
-      const matching = coverages.filter(
-        (c) =>
-          c.country_id === countryId &&
-          c.state_id === stateId &&
-          c.city_id === cityId,
+      const matching = coverages.filter((c) =>
+        allCountries
+          ? c.all_countries
+          : !c.all_countries &&
+            c.country_id === countryId &&
+            c.state_id === stateId &&
+            c.city_id === cityId,
       );
       if (matching.some((c) => c.is_active)) {
         throw new ConflictException(
@@ -1430,13 +1443,13 @@ export class VendorsService {
           entityType: 'VendorCoverage',
           entityId: reactivated.id,
           vendorId,
-          after: { countryId, stateId, cityId, isActive: true },
+          after: { allCountries, countryId, stateId, cityId, isActive: true },
         });
         return reactivated;
       }
 
       const created = await tx.vendorCoverage.create({
-        data: { vendorId, countryId, stateId, cityId, isActive: true },
+        data: { vendorId, allCountries, countryId, stateId, cityId, isActive: true },
         include: {
           country: { select: { id: true, code: true, name: true, isActive: true } },
           state: { select: { id: true, countryId: true, code: true, name: true, isActive: true } },
@@ -1447,7 +1460,7 @@ export class VendorsService {
         entityType: 'VendorCoverage',
         entityId: created.id,
         vendorId,
-        after: { countryId, stateId, cityId, isActive: true },
+        after: { allCountries, countryId, stateId, cityId, isActive: true },
       });
       return created;
     });
@@ -1467,17 +1480,38 @@ export class VendorsService {
         throw new NotFoundException(`VendorCoverage ${coverageId} not found`);
       }
 
-      const countryId = dto.countryId ?? existing.countryId;
-      const stateId =
-        dto.stateId !== undefined ? dto.stateId : existing.stateId;
-      const cityId = dto.cityId !== undefined ? dto.cityId : existing.cityId;
+      const allCountries =
+        dto.allCountries !== undefined ? dto.allCountries : existing.allCountries;
+      const countryId = allCountries
+        ? null
+        : dto.countryId !== undefined
+          ? dto.countryId
+          : existing.countryId;
+      const stateId = allCountries
+        ? null
+        : dto.stateId !== undefined
+          ? dto.stateId
+          : existing.stateId;
+      const cityId = allCountries
+        ? null
+        : dto.cityId !== undefined
+          ? dto.cityId
+          : existing.cityId;
 
-      await this.lockAndValidateVendorReferences(tx, {
-        countryId,
-        stateId,
-        cityId,
-        defaultCurrencyId: null,
-      });
+      if (!allCountries && !countryId) {
+        throw new UnprocessableEntityException(
+          'countryId is required unless allCountries is true',
+        );
+      }
+
+      if (!allCountries && countryId) {
+        await this.lockAndValidateVendorReferences(tx, {
+          countryId,
+          stateId,
+          cityId,
+          defaultCurrencyId: null,
+        });
+      }
       const vendor = await this.lockVendorForUpdate(tx, vendorId);
       if (!vendor.is_active) {
         throw new UnprocessableEntityException(`Vendor ${vendorId} is inactive`);
@@ -1488,9 +1522,12 @@ export class VendorsService {
         (c) =>
           c.id !== coverageId &&
           c.is_active &&
-          c.country_id === countryId &&
-          c.state_id === stateId &&
-          c.city_id === cityId,
+          (allCountries
+            ? c.all_countries
+            : !c.all_countries &&
+              c.country_id === countryId &&
+              c.state_id === stateId &&
+              c.city_id === cityId),
       );
       if (duplicate) {
         throw new ConflictException(
@@ -1500,7 +1537,7 @@ export class VendorsService {
 
       const updated = await tx.vendorCoverage.update({
         where: { id: coverageId },
-        data: { countryId, stateId, cityId },
+        data: { allCountries, countryId, stateId, cityId },
         include: {
           country: { select: { id: true, code: true, name: true, isActive: true } },
           state: { select: { id: true, countryId: true, code: true, name: true, isActive: true } },
@@ -1511,7 +1548,7 @@ export class VendorsService {
         entityType: 'VendorCoverage',
         entityId: coverageId,
         vendorId,
-        after: { countryId, stateId, cityId },
+        after: { allCountries, countryId, stateId, cityId },
       });
       return updated;
     });
@@ -1619,7 +1656,7 @@ export class VendorsService {
     vendorId: string,
   ): Promise<LockedVendorCoverageRow[]> {
     return tx.$queryRaw<LockedVendorCoverageRow[]>`
-      SELECT id, vendor_id, country_id, state_id, city_id, is_active
+      SELECT id, vendor_id, all_countries, country_id, state_id, city_id, is_active
       FROM vendor_coverages
       WHERE vendor_id = ${vendorId}::uuid
       ORDER BY id ASC
