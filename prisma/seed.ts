@@ -972,6 +972,99 @@ async function seed(): Promise<void> {
   }
 
   console.log(`Milestone types upserted: ${DEFAULT_MILESTONE_TYPES.length}`);
+
+  const OFFICIAL_INCOTERMS_2020 = [
+    {
+      code: 'EXW',
+      name: 'Ex Works',
+      description: 'Any mode — Buyer bears all costs and risks from seller premises.',
+    },
+    {
+      code: 'FCA',
+      name: 'Free Carrier',
+      description: 'Any mode — Seller delivers goods to carrier nominated by buyer.',
+    },
+    {
+      code: 'CPT',
+      name: 'Carriage Paid To',
+      description: 'Any mode — Seller pays freight to named destination; risk transfers on handover to carrier.',
+    },
+    {
+      code: 'CIP',
+      name: 'Carriage and Insurance Paid To',
+      description: 'Any mode — Seller pays freight and insurance to named destination.',
+    },
+    {
+      code: 'DAP',
+      name: 'Delivered at Place',
+      description: 'Any mode — Seller delivers ready for unloading at named destination.',
+    },
+    {
+      code: 'DPU',
+      name: 'Delivered at Place Unloaded',
+      description: 'Any mode — Seller delivers and unloads goods at named destination.',
+    },
+    {
+      code: 'DDP',
+      name: 'Delivered Duty Paid',
+      description: 'Any mode — Seller bears all costs, risks, and import duties to destination.',
+    },
+    {
+      code: 'FAS',
+      name: 'Free Alongside Ship',
+      description: 'Sea & inland waterway — Seller delivers goods alongside the vessel at port of shipment.',
+    },
+    {
+      code: 'FOB',
+      name: 'Free on Board',
+      description: 'Sea & inland waterway — Seller delivers goods on board the vessel at port of shipment.',
+    },
+    {
+      code: 'CFR',
+      name: 'Cost and Freight',
+      description: 'Sea & inland waterway — Seller pays cost and freight to destination port.',
+    },
+    {
+      code: 'CIF',
+      name: 'Cost, Insurance and Freight',
+      description: 'Sea & inland waterway — Seller pays cost, insurance, and freight to destination port.',
+    },
+  ];
+
+  const officialCodes = OFFICIAL_INCOTERMS_2020.map((i) => i.code);
+
+  for (const term of OFFICIAL_INCOTERMS_2020) {
+    await prisma.incoterm.upsert({
+      where: { code: term.code },
+      update: {
+        name: term.name,
+        description: term.description,
+        isActive: true,
+      },
+      create: {
+        code: term.code,
+        name: term.name,
+        description: term.description,
+        isActive: true,
+      },
+    });
+  }
+
+  // Delete unreferenced non-standard incoterms; deactivate any that are referenced by historical records
+  await prisma.incoterm.deleteMany({
+    where: {
+      code: { notIn: officialCodes },
+      leads: { none: {} },
+      enquiries: { none: {} },
+      bookings: { none: {} },
+    },
+  });
+  await prisma.incoterm.updateMany({
+    where: { code: { notIn: officialCodes } },
+    data: { isActive: false },
+  });
+
+  console.log(`Official Incoterms 2020 upserted: ${OFFICIAL_INCOTERMS_2020.length}`);
 }
 
 try {
