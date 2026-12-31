@@ -1028,7 +1028,10 @@ export class LeadsService {
           500,
         ),
         body: prevLog.vendorId
-          ? `${this.stripEmptyContactParens(rawBody)}${opsBlock}`
+          ? this.insertOpsBlockBeforeClosing(
+              this.stripEmptyContactParens(rawBody),
+              opsBlock,
+            )
           : rawBody,
       } satisfies ClaimedLeadDispatch;
     });
@@ -1265,9 +1268,12 @@ export class LeadsService {
             template.subjectTemplate,
             templateVariables,
           ).slice(0, 500),
-          body: `${this.stripEmptyContactParens(
-            renderTemplateString(template.bodyTemplate, templateVariables),
-          )}${opsBlock}`,
+          body: this.insertOpsBlockBeforeClosing(
+            this.stripEmptyContactParens(
+              renderTemplateString(template.bodyTemplate, templateVariables),
+            ),
+            opsBlock,
+          ),
         });
       }
     }
@@ -1594,6 +1600,19 @@ export class LeadsService {
     }
     if (lines.length === 0) return '';
     return `\n\n--- Operational & Transport Details ---\n${lines.join('\n')}`;
+  }
+
+  private insertOpsBlockBeforeClosing(body: string, opsBlock: string): string {
+    if (!opsBlock) return body;
+    const match = body.match(
+      /(?:\r?\n)*(Please review and revert[^\r\n]*|Best regards,)/i,
+    );
+    if (!match || match.index === undefined) {
+      return `${body}${opsBlock}`;
+    }
+    const before = body.slice(0, match.index).replace(/\s+$/, '');
+    const after = body.slice(match.index).replace(/^\s+/, '');
+    return `${before}${opsBlock}\n\n${after}`;
   }
 
   private buildTemplateVariables(
