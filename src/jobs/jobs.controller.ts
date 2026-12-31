@@ -10,16 +10,20 @@ import {
   Patch,
   Post,
   Query,
+  Res,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator.js';
 import type { AuthenticatedUser } from '../auth/strategies/jwt.strategy.js';
+import { CreateDirectJobDto } from './dto/create-direct-job.dto.js';
 import {
   CreateJobBudgetLineDto,
   UpdateJobBudgetLineDto,
 } from './dto/job-budget-line.dto.js';
 import { ListJobsQueryDto } from './dto/list-jobs-query.dto.js';
 import { ReleaseCreditHoldDto } from './dto/release-credit-hold.dto.js';
+import { SendAgentBookingDto } from './dto/send-agent-booking.dto.js';
 import { JobsService } from './jobs.service.js';
 
 @Controller('jobs')
@@ -30,6 +34,41 @@ export class JobsController {
   @RequirePermissions('jobs.read')
   listJobs(@Query() query: ListJobsQueryDto) {
     return this.jobsService.listJobs(query);
+  }
+
+  @Post('direct')
+  @RequirePermissions('jobs.read')
+  createDirectJob(
+    @Body() dto: CreateDirectJobDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.jobsService.createDirectJob(dto, user.id);
+  }
+
+  @Get(':id/pdf')
+  @RequirePermissions('jobs.read')
+  async downloadJobPdf(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Res() res: Response,
+  ) {
+    const { filename, buffer } = await this.jobsService.generateJobPdf(id);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${filename}"`,
+    );
+    res.send(buffer);
+  }
+
+  @Post(':id/send-agent-booking')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions('jobs.read')
+  sendAgentBookingEmail(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: SendAgentBookingDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.jobsService.sendAgentBookingEmail(id, dto, user.id);
   }
 
   @Get(':id')

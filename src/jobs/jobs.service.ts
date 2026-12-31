@@ -2,8 +2,10 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Inject,
   Injectable,
   NotFoundException,
+  Optional,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import {
@@ -21,12 +23,19 @@ import {
 } from '@prisma/client';
 import { ApprovalsService } from '../approvals/approvals.service.js';
 import { PrismaService } from '../database/prisma.service.js';
+import {
+  EMAIL_PROVIDER,
+  type EmailProvider,
+} from '../notifications/email-provider.interface.js';
+import type { CreateDirectJobDto } from './dto/create-direct-job.dto.js';
 import type {
   CreateJobBudgetLineDto,
   UpdateJobBudgetLineDto,
 } from './dto/job-budget-line.dto.js';
 import type { ListJobsQueryDto } from './dto/list-jobs-query.dto.js';
 import type { ReleaseCreditHoldDto } from './dto/release-credit-hold.dto.js';
+import type { SendAgentBookingDto } from './dto/send-agent-booking.dto.js';
+import { buildJobBookingPdf, type JobBookingPdfInput } from './job-pdf.util.js';
 
 export interface PaginationMeta {
   page: number;
@@ -209,6 +218,9 @@ export class JobsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly approvalsService: ApprovalsService,
+    @Optional()
+    @Inject(EMAIL_PROVIDER)
+    private readonly emailProvider?: EmailProvider,
   ) {}
 
   async listJobs(
@@ -1490,5 +1502,308 @@ export class JobsService {
         description: JSON.stringify(payload),
       },
     });
+  }
+
+  async createDirectJob(dto: CreateDirectJobDto, actorId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const customer = await tx.customer.findUnique({
+        where: { id: dto.customerId },
+        select: { id: true, isActive: true },
+      });
+      if (!customer) {
+        throw new UnprocessableEntityException(
+          `Customer ${dto.customerId} not found`,
+        );
+      }
+      if (!customer.isActive) {
+        throw new UnprocessableEntityException(
+          `Customer ${dto.customerId} is inactive`,
+        );
+      }
+
+      const currency = await tx.currency.findUnique({
+        where: { id: dto.currencyId },
+        select: { id: true, code: true, isActive: true, isBase: true },
+      });
+      if (!currency || !currency.isActive) {
+        throw new UnprocessableEntityException(
+          `Active currency ${dto.currencyId} not found`,
+        );
+      }
+
+      let fxRate: Prisma.Decimal;
+      if (currency.isBase) {
+        fxRate = new Prisma.Decimal(1);
+      } else if (dto.exchangeRateSnapshot) {
+        fxRate = new Prisma.Decimal(dto.exchangeRateSnapshot);
+      } else {
+        const baseCurrency = await tx.currency.findFirst({
+          where: { isBase: true, isActive: true },
+          select: { id: true },
+        });
+        const latestRate = baseCurrency
+          ? await tx.exchangeRate.findFirst({
+              where: {
+                fromCurrencyId: currency.id,
+                toCurrencyId: baseCurrency.id,
+                isActive: true,
+              },
+              orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
+              select: { rate: true },
+            })
+          : null;
+        if (!latestRate) {
+          throw new UnprocessableEntityException(
+            `No active FX rate found for ${currency.code}; please enter an FX rate.`,
+          );
+        }
+        fxRate = new Prisma.Decimal(latestRate.rate);
+      }
+
+      const seqRows = await tx.$queryRaw<Array<{ seq: bigint }>>`
+        SELECT nextval('job_no_seq') AS seq
+      `;
+      const now = new Date();
+      const mm = String(now.getUTCMonth() + 1).padStart(2, '0');
+      const yyyy = String(now.getUTCFullYear());
+      const nnnnn = String(seqRows[0].seq).padStart(5, '0');
+      const jobNo = `${dto.mode}-${mm}-${yyyy}-${nnnnn}`;
+
+      const created = await tx.job.create({
+        data: {
+          jobNo,
+          bookingId: null,
+          branchId: null,
+          jobType: dto.jobType,
+          customerId: dto.customerId,
+          mode: dto.mode,
+          originPortId: dto.originPortId || null,
+          destinationPortId: dto.destinationPortId || null,
+          originText: dto.originText.trim(),
+          destinationText: dto.destinationText.trim(),
+          directDetails:
+            dto.directDetails === undefined || dto.directDetails === null
+              ? undefined
+              : (dto.directDetails as Prisma.InputJsonValue),
+          currencyId: dto.currencyId,
+          exchangeRateSnapshot: fxRate,
+          budgetStatus: JobBudgetStatus.PENDING,
+          creditCheckStatus: JobCreditCheckStatus.PENDING,
+          operationalStatus: 'CREATED',
+          createdById: actorId,
+        },
+        include: JOB_INCLUDE,
+      });
+
+      await tx.auditLog.create({
+        data: {
+          userId: actorId,
+          module: 'JOBS',
+          action: 'DIRECT_JOB_CREATED',
+          description: JSON.stringify({
+            entityType: 'Job',
+            entityId: created.id,
+            jobNo: created.jobNo,
+            jobType: dto.jobType,
+            mode: dto.mode,
+          }),
+        },
+      });
+
+      return created;
+    });
+  }
+
+  private buildJobPdfInput(
+    job: Prisma.JobGetPayload<{ include: typeof JOB_INCLUDE }>,
+    overrides?: {
+      localContactName?: string | null;
+      localContactPhone?: string | null;
+      localContactEmail?: string | null;
+      remarks?: string | null;
+    },
+  ): JobBookingPdfInput {
+    const direct = (job.directDetails ?? {}) as Record<string, unknown>;
+    const formatJobType = (jt?: string | null) => {
+      switch (jt) {
+        case 'FEDEX_COURIER':
+          return 'Direct — FedEx Courier';
+        case 'CUSTOMS_CLEARANCE':
+          return 'Direct — Customs Clearance';
+        case 'ROAD_TRUCKING':
+          return 'Direct — By-Road Trucking';
+        default:
+          return job.booking ? 'Quotation / Booking Job' : 'Direct Job';
+      }
+    };
+
+    const origin =
+      job.originText ||
+      (job.originPort
+        ? `${job.originPort.code} - ${job.originPort.name}`
+        : '-');
+    const destination =
+      job.destinationText ||
+      (job.destinationPort
+        ? `${job.destinationPort.code} - ${job.destinationPort.name}`
+        : '-');
+
+    const detailRows: Array<[string, string]> = [];
+    const labelMap: Array<[string, string]> = [
+      ['awbNumber', 'AWB / Tracking No'],
+      ['pieces', 'Pieces'],
+      ['actualWeight', 'Actual Weight (kg)'],
+      ['chargeableWeight', 'Chargeable Weight (kg)'],
+      ['dimensions', 'Dimensions'],
+      ['freightTerm', 'Freight Term'],
+      ['billOfEntryNo', 'Bill of Entry No'],
+      ['blAwbNo', 'BL / AWB No'],
+      ['commodity', 'Commodity / HS Code'],
+      ['packages', 'Packages'],
+      ['weight', 'Weight (kg)'],
+      ['deliveryAddress', 'Delivery Address'],
+      ['loadType', 'Load Type'],
+      ['vehicleNo', 'Vehicle / Plate No'],
+      ['driverName', 'Driver Name'],
+      ['driverPhone', 'Driver Phone'],
+      ['pickupDate', 'Pickup Date'],
+      ['deliveryDate', 'Delivery Date'],
+      ['cargoDescription', 'Cargo Description'],
+      ['remarks', 'Remarks'],
+    ];
+    for (const [key, label] of labelMap) {
+      const val = direct[key];
+      if (val !== undefined && val !== null && String(val).trim() !== '') {
+        detailRows.push([label, String(val).trim()]);
+      }
+    }
+    if (overrides?.remarks?.trim()) {
+      detailRows.push(['Booking Notes', overrides.remarks.trim()]);
+    }
+
+    return {
+      jobNo: job.jobNo,
+      jobTypeLabel: formatJobType(job.jobType),
+      createdDate: job.createdAt.toISOString().slice(0, 10),
+      mode: job.mode,
+      status: job.operationalStatus,
+      customerName: job.customer?.name ?? '-',
+      customerCode: job.customer?.code ?? '-',
+      origin,
+      destination,
+      currencyCode: job.currency?.code ?? 'USD',
+      quotationNo:
+        job.booking?.quotationVersion?.quotation?.quotationNo ?? null,
+      bookingNo: job.booking?.bookingNo ?? null,
+      localContactName:
+        overrides?.localContactName ??
+        (typeof direct.localContactName === 'string'
+          ? direct.localContactName
+          : null),
+      localContactPhone:
+        overrides?.localContactPhone ??
+        (typeof direct.localContactPhone === 'string'
+          ? direct.localContactPhone
+          : null),
+      localContactEmail:
+        overrides?.localContactEmail ??
+        (typeof direct.localContactEmail === 'string'
+          ? direct.localContactEmail
+          : null),
+      detailRows,
+    };
+  }
+
+  async generateJobPdf(jobId: string): Promise<{
+    filename: string;
+    buffer: Buffer;
+  }> {
+    const job = await this.getJobById(jobId);
+    const pdfInput = this.buildJobPdfInput(job);
+    const buffer = buildJobBookingPdf(pdfInput);
+    return {
+      filename: `${pdfInput.jobNo}.pdf`,
+      buffer,
+    };
+  }
+
+  async sendAgentBookingEmail(
+    jobId: string,
+    dto: SendAgentBookingDto,
+    actorId: string,
+  ) {
+    const job = await this.getJobById(jobId);
+    const pdfInput = this.buildJobPdfInput(job, {
+      localContactName: dto.localContactName,
+      localContactPhone: dto.localContactPhone,
+      localContactEmail: dto.localContactEmail,
+      remarks: dto.remarks,
+    });
+
+    const lines = [
+      `Dear Agent Partner,`,
+      ``,
+      `Please find below the Booking Confirmation for Job ${pdfInput.jobNo}:`,
+      `- Job Number: ${pdfInput.jobNo}`,
+      `- Job Type: ${pdfInput.jobTypeLabel}`,
+      `- Transport Mode: ${pdfInput.mode}`,
+      `- Customer: ${pdfInput.customerName}`,
+      `- Origin: ${pdfInput.origin}`,
+      `- Destination: ${pdfInput.destination}`,
+      ...pdfInput.detailRows.map(([k, v]) => `- ${k}: ${v}`),
+      ``,
+      `Kuwait Local Contact Details:`,
+      `- Contact Person: ${pdfInput.localContactName || '-'}`,
+      `- Phone: ${pdfInput.localContactPhone || '-'}`,
+      `- Email: ${pdfInput.localContactEmail || '-'}`,
+      ``,
+      `Kindly confirm receipt and share handling updates.`,
+      `Regards,`,
+      `Apex Global Logistics (Kuwait)`,
+    ];
+
+    const subject = `Booking Confirmation — ${pdfInput.jobNo} (${pdfInput.origin} to ${pdfInput.destination})`;
+    const body = lines.join('\n');
+
+    let deliveryStatus: 'ACCEPTED_BY_SMTP' | 'FAILED' | 'DISABLED' = 'DISABLED';
+    let errorMessage: string | null = null;
+    if (this.emailProvider) {
+      try {
+        const res = await this.emailProvider.sendEmail({
+          to: dto.recipientEmail,
+          subject,
+          body,
+          idempotencyKey: `job-agent-booking-${job.id}-${Date.now()}`,
+        });
+        deliveryStatus = res.status;
+        errorMessage = res.errorMessage ?? null;
+      } catch (err) {
+        deliveryStatus = 'FAILED';
+        errorMessage = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    await this.prisma.auditLog.create({
+      data: {
+        userId: actorId,
+        module: 'JOBS',
+        action: 'AGENT_BOOKING_EMAIL_SENT',
+        description: JSON.stringify({
+          entityType: 'Job',
+          entityId: job.id,
+          jobNo: job.jobNo,
+          recipientEmail: dto.recipientEmail,
+          deliveryStatus,
+          errorMessage,
+        }),
+      },
+    });
+
+    return {
+      jobNo: job.jobNo,
+      recipientEmail: dto.recipientEmail,
+      deliveryStatus,
+      errorMessage,
+    };
   }
 }

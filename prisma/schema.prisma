@@ -1867,12 +1867,16 @@ model Booking {
 model Job {
   id                   String                @id @default(uuid()) @db.Uuid
   jobNo                String                @unique @map("job_no") @db.VarChar(40)
-  bookingId            String                @unique @map("booking_id") @db.Uuid
+  bookingId            String?               @unique @map("booking_id") @db.Uuid
+  jobType              String?               @map("job_type") @db.VarChar(40)
   customerId           String                @map("customer_id") @db.Uuid
   branchId             String?               @map("branch_id") @db.Uuid
   mode                 TransportMode
   originPortId         String?               @map("origin_port_id") @db.Uuid
   destinationPortId    String?               @map("destination_port_id") @db.Uuid
+  originText           String?               @map("origin_text") @db.VarChar(200)
+  destinationText      String?               @map("destination_text") @db.VarChar(200)
+  directDetails        Json?                 @map("direct_details")
   currencyId              String                @map("currency_id") @db.Uuid
   exchangeRateSnapshot    Decimal               @map("exchange_rate_snapshot") @db.Decimal(18, 6)
   quotationCarrierCharges Decimal?              @map("quotation_carrier_charges") @db.Decimal(18, 4)
@@ -1895,7 +1899,7 @@ model Job {
   createdAt            DateTime              @default(now()) @map("created_at")
   updatedAt            DateTime              @updatedAt @map("updated_at")
 
-  booking               Booking                   @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  booking               Booking?                  @relation(fields: [bookingId], references: [id], onDelete: Restrict)
   customer              Customer                  @relation(fields: [customerId], references: [id], onDelete: Restrict)
   branch                Branch?                   @relation(fields: [branchId], references: [id], onDelete: Restrict)
   originPort            Port?                     @relation("JobOriginPort", fields: [originPortId], references: [id], onDelete: Restrict)
