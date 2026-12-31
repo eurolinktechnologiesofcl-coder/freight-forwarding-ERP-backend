@@ -1395,12 +1395,17 @@ export class LeadsService {
     const vendors = await db.vendor.findMany({
       where: {
         isActive: true,
-        coverages: {
-          some: {
-            isActive: true,
-            OR: coverageOr,
+        OR: [
+          { countryId: location.countryId },
+          {
+            coverages: {
+              some: {
+                isActive: true,
+                OR: coverageOr,
+              },
+            },
           },
-        },
+        ],
       },
       orderBy: [{ name: 'asc' }, { code: 'asc' }, { id: 'asc' }],
       select: {
