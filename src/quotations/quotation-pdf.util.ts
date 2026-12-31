@@ -233,14 +233,23 @@ export function buildCustomerQuotationPdf(
       8,
     );
   }
-  const telEmail = [
-    data.customerPhone ? `TEL: ${data.customerPhone}` : '',
-    data.customerEmail ? `EMAIL: ${data.customerEmail}` : '',
-  ]
-    .filter(Boolean)
-    .join('  ');
-  if (telEmail) {
-    drawText(truncateText(telEmail, 46), marginX + 8, row1Top - 72, 7.5, true);
+  if (data.customerPhone) {
+    drawText(
+      `TEL: ${truncateText(data.customerPhone, 40)}`,
+      marginX + 8,
+      row1Top - 68,
+      7.5,
+      true,
+    );
+  }
+  if (data.customerEmail) {
+    drawText(
+      `EMAIL: ${truncateText(data.customerEmail, 48)}`,
+      marginX + 8,
+      data.customerPhone ? row1Top - 80 : row1Top - 68,
+      7.5,
+      true,
+    );
   }
 
   // Right metadata table (7 rows x 15pt = 105pt)
