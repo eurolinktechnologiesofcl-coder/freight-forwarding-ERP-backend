@@ -596,7 +596,11 @@ export class BookingsService {
         }
 
         const confirmedAt = new Date();
-        const jobNo = await this.allocateJobNumber(tx, confirmedAt);
+        const jobNo = await this.allocateJobNumber(
+          tx,
+          confirmedAt,
+          booking.mode,
+        );
 
         const quotationLines =
           typeof tx.quotationLine?.findMany === 'function'
@@ -751,14 +755,15 @@ export class BookingsService {
   private async allocateJobNumber(
     tx: Prisma.TransactionClient,
     now: Date,
+    mode: TransportMode,
   ): Promise<string> {
     const rows = await tx.$queryRaw<Array<{ seq: bigint }>>`
       SELECT nextval('job_no_seq') AS seq
     `;
-    const yyyy = String(now.getUTCFullYear());
     const mm = String(now.getUTCMonth() + 1).padStart(2, '0');
+    const yyyy = String(now.getUTCFullYear());
     const nnnnn = String(rows[0].seq).padStart(5, '0');
-    return `JOB-${yyyy}${mm}-${nnnnn}`;
+    return `${mode}-${mm}-${yyyy}-${nnnnn}`;
   }
 
   private async assertCustomerActive(

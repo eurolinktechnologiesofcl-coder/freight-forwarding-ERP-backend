@@ -195,6 +195,16 @@ const QUOTATION_LIST_SELECT = {
       status: true,
       isLocked: true,
       currency: { select: { id: true, code: true, decimalPlaces: true } },
+      bookings: {
+        where: { status: { not: 'CANCELLED' } },
+        orderBy: [{ createdAt: 'desc' }],
+        take: 1,
+        select: {
+          id: true,
+          bookingNo: true,
+          job: { select: { id: true, jobNo: true } },
+        },
+      },
       approvalRequests: {
         orderBy: [{ createdAt: 'desc' }],
         take: 1,
@@ -214,6 +224,21 @@ const QUOTATION_LIST_SELECT = {
               actor: { select: { id: true, name: true, email: true } },
             },
           },
+        },
+      },
+    },
+  },
+  approvedVersion: {
+    select: {
+      id: true,
+      bookings: {
+        where: { status: { not: 'CANCELLED' } },
+        orderBy: [{ createdAt: 'desc' }],
+        take: 1,
+        select: {
+          id: true,
+          bookingNo: true,
+          job: { select: { id: true, jobNo: true } },
         },
       },
     },
@@ -280,6 +305,31 @@ const QUOTATION_DETAIL_SELECT = {
       status: true,
       isLocked: true,
       validUntil: true,
+      bookings: {
+        where: { status: { not: 'CANCELLED' } },
+        orderBy: [{ createdAt: 'desc' }],
+        take: 1,
+        select: {
+          id: true,
+          bookingNo: true,
+          job: { select: { id: true, jobNo: true } },
+        },
+      },
+    },
+  },
+  approvedVersion: {
+    select: {
+      id: true,
+      bookings: {
+        where: { status: { not: 'CANCELLED' } },
+        orderBy: [{ createdAt: 'desc' }],
+        take: 1,
+        select: {
+          id: true,
+          bookingNo: true,
+          job: { select: { id: true, jobNo: true } },
+        },
+      },
     },
   },
   versions: {
