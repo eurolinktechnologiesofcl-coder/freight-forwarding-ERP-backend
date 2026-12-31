@@ -32,6 +32,10 @@ import {
   buildCustomerQuotationPdf,
   type CustomerQuotationPdfInput,
 } from './quotation-pdf.util.js';
+import {
+  formatQuotationFreightMode,
+  getDefaultQuotationTerms,
+} from './quotation-format.util.js';
 import type { CreateQuotationFollowUpDto } from './dto/create-quotation-follow-up.dto.js';
 import type { CreateQuotationVersionDto } from './dto/create-quotation-version.dto.js';
 import type { CreateQuotationDto } from './dto/create-quotation.dto.js';
@@ -125,6 +129,7 @@ interface ResolvedQuotationLineData {
   lineNo: number;
   chargeCodeId: string;
   description: string | null;
+  basis: string | null;
   quantity: Prisma.Decimal;
   unitPrice: Prisma.Decimal;
   taxTypeId: string | null;
@@ -192,6 +197,7 @@ const QUOTATION_LIST_SELECT = {
       taxTotal: true,
       totalAmount: true,
       validUntil: true,
+      termsAndConditions: true,
       status: true,
       isLocked: true,
       currency: { select: { id: true, code: true, decimalPlaces: true } },
@@ -346,6 +352,7 @@ const QUOTATION_DETAIL_SELECT = {
       taxTotal: true,
       totalAmount: true,
       validUntil: true,
+      termsAndConditions: true,
       status: true,
       isLocked: true,
       createdById: true,
@@ -528,6 +535,25 @@ export class QuotationsService {
           },
         });
 
+        const enqLead = await tx.salesEnquiry.findUnique({
+          where: { id: dto.enquiryId },
+          select: {
+            mode: true,
+            lead: { select: { operationsDetails: true } },
+          },
+        });
+        const enqLeadOps = enqLead?.lead?.operationsDetails as
+          | { loadType?: string }
+          | null
+          | undefined;
+        const resolvedTerms =
+          dto.termsAndConditions !== undefined
+            ? dto.termsAndConditions
+            : getDefaultQuotationTerms(
+                enqLead?.mode ?? null,
+                enqLeadOps?.loadType ?? null,
+              );
+
         const version = await tx.quotationVersion.create({
           data: {
             quotationId: quotation.id,
@@ -540,6 +566,7 @@ export class QuotationsService {
             taxTotal: totals.taxTotal,
             totalAmount: versionTotalAmount,
             validUntil,
+            termsAndConditions: resolvedTerms,
             status: QuotationVersionStatus.DRAFT,
             isLocked: false,
             createdById: actorId,
@@ -550,6 +577,7 @@ export class QuotationsService {
                       lineNo: l.lineNo,
                       chargeCodeId: l.chargeCodeId,
                       description: l.description,
+                      basis: l.basis,
                       quantity: l.quantity,
                       unitPrice: l.unitPrice,
                       taxTypeId: l.taxTypeId,
@@ -966,6 +994,7 @@ export class QuotationsService {
               lineNo: l.lineNo,
               chargeCodeId: l.chargeCodeId,
               description: l.description,
+              basis: l.basis,
               quantity: l.quantity,
               unitPrice: l.unitPrice,
               taxTypeId: l.taxTypeId,
@@ -1006,6 +1035,7 @@ export class QuotationsService {
             lineNo: l.lineNo,
             chargeCodeId: l.chargeCodeId,
             description: l.description,
+            basis: l.basis ?? null,
             quantity,
             unitPrice,
             taxTypeId: l.taxTypeId,
@@ -1087,6 +1117,9 @@ export class QuotationsService {
           taxTotal: totals.taxTotal,
           totalAmount: versionTotalAmount,
           validUntil: nextValidUntil,
+          ...(dto.termsAndConditions !== undefined
+            ? { termsAndConditions: dto.termsAndConditions }
+            : {}),
         },
       });
 
@@ -1394,6 +1427,7 @@ export class QuotationsService {
                 commodityDescription: true,
                 weight: true,
                 packageCount: true,
+                operationsDetails: true,
               },
             },
           },
@@ -1416,6 +1450,7 @@ export class QuotationsService {
       select: {
         versionNo: true,
         validUntil: true,
+        termsAndConditions: true,
         subtotal: true,
         taxTotal: true,
         totalAmount: true,
@@ -1426,6 +1461,7 @@ export class QuotationsService {
           select: {
             lineNo: true,
             description: true,
+            basis: true,
             quantity: true,
             unitPrice: true,
             taxPercentageSnapshot: true,
@@ -1450,6 +1486,11 @@ export class QuotationsService {
     const customerPhone =
       q.customer?.phone ?? q.enquiry.lead?.contactPhone ?? '';
 
+    const leadOps = q.enquiry.lead?.operationsDetails as
+      | { loadType?: string }
+      | null
+      | undefined;
+
     const pdfInput: CustomerQuotationPdfInput = {
       quotationNo: q.quotationNo,
       versionNo: ver.versionNo,
@@ -1466,7 +1507,7 @@ export class QuotationsService {
       enquiryNo: q.enquiry.enquiryNo,
       executive: q.enquiry.assignedTo?.name ?? q.createdBy?.name ?? '-',
       preparedBy: q.createdBy?.name ?? '-',
-      mode: q.enquiry.mode,
+      mode: formatQuotationFreightMode(q.enquiry.mode, leadOps?.loadType ?? null),
       originPort: q.enquiry.originPort
         ? `${q.enquiry.originPort.code} - ${q.enquiry.originPort.name}`
         : (q.enquiry.lead?.origin ?? '-'),
@@ -1503,10 +1544,14 @@ export class QuotationsService {
       subtotal: Number(ver.subtotal).toFixed(dp),
       taxTotal: Number(ver.taxTotal).toFixed(dp),
       grandTotal: Number(ver.totalAmount).toFixed(dp),
+      termsAndConditions:
+        ver.termsAndConditions ??
+        getDefaultQuotationTerms(q.enquiry.mode, leadOps?.loadType ?? null),
       lines: ver.lines.map((l) => ({
         lineNo: l.lineNo,
         chargeCode: l.chargeCode?.code ?? '',
         description: l.description ?? l.chargeCode?.name ?? '',
+        basis: l.basis ?? null,
         quantity: Number(l.quantity).toFixed(2),
         unitPrice: Number(l.unitPrice).toFixed(dp),
         taxPercent:
@@ -2278,6 +2323,7 @@ export class QuotationsService {
         lineNo: line.lineNo,
         chargeCodeId: line.chargeCodeId,
         description: line.description?.trim() ? line.description.trim() : null,
+        basis: line.basis?.trim() || null,
         quantity,
         unitPrice,
         taxTypeId: line.taxTypeId ?? null,

@@ -1642,6 +1642,7 @@ model QuotationVersion {
   taxTotal             Decimal                @map("tax_total") @db.Decimal(18, 4)
   totalAmount          Decimal                @map("total_amount") @db.Decimal(18, 4)
   validUntil           DateTime               @map("valid_until") @db.Date
+  termsAndConditions   String?                @map("terms_and_conditions") @db.Text
   status               QuotationVersionStatus @default(DRAFT)
   isLocked             Boolean                @default(false) @map("is_locked")
   createdById          String?                @map("created_by_id") @db.Uuid
@@ -1674,6 +1675,7 @@ model QuotationLine {
   lineNo                Int      @map("line_no")
   chargeCodeId          String   @map("charge_code_id") @db.Uuid
   description           String?  @db.VarChar(255)
+  basis                 String?  @db.VarChar(40)
   quantity              Decimal  @default(1) @db.Decimal(18, 4)
   unitPrice             Decimal  @map("unit_price") @db.Decimal(18, 4)
   taxTypeId             String?  @map("tax_type_id") @db.Uuid

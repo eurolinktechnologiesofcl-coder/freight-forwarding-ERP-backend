@@ -68,6 +68,11 @@ export class CreateQuotationDto {
   validUntil!: string;
 
   @IsOptional()
+  @ValidateIf((_: unknown, value: unknown) => value !== null)
+  @IsString()
+  termsAndConditions?: string | null;
+
+  @IsOptional()
   @ValidateIf((_, value: unknown) => value !== null && value !== '')
   @Type(() => Number)
   @IsNumber()

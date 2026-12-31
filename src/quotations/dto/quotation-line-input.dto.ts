@@ -26,6 +26,12 @@ export class QuotationLineInputDto {
   @MaxLength(255)
   description?: string | null;
 
+  @IsOptional()
+  @ValidateIf((_: unknown, value: unknown) => value !== null && value !== '')
+  @IsString()
+  @MaxLength(40)
+  basis?: string | null;
+
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 4 })
   @IsPositive()

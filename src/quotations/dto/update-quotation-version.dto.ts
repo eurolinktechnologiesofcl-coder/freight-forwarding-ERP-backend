@@ -5,6 +5,7 @@ import {
   IsNumber,
   IsOptional,
   IsPositive,
+  IsString,
   IsUUID,
   Min,
   ValidateIf,
@@ -36,6 +37,11 @@ export class UpdateQuotationVersionDto {
   @IsOptional()
   @IsDateString()
   validUntil?: string;
+
+  @IsOptional()
+  @ValidateIf((_: unknown, value: unknown) => value !== null)
+  @IsString()
+  termsAndConditions?: string | null;
 
   @IsOptional()
   @ValidateIf((_, value: unknown) => value !== null && value !== '')

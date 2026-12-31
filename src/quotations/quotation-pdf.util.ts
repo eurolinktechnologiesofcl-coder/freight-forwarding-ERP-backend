@@ -2,6 +2,7 @@ import {
   APEX_LOGO_BBOX,
   buildApexLogoPdfObjects,
 } from './apex-logo-pdf.util.js';
+import { formatRateBasisLabel } from './quotation-format.util.js';
 
 export interface CustomerQuotationPdfInput {
   quotationNo: string;
@@ -32,10 +33,12 @@ export interface CustomerQuotationPdfInput {
   subtotal: string;
   taxTotal: string;
   grandTotal: string;
+  termsAndConditions?: string | null;
   lines: Array<{
     lineNo: number;
     chargeCode: string;
     description: string;
+    basis?: string | null;
     quantity: string;
     unitPrice: string;
     taxPercent: string;
@@ -300,7 +303,7 @@ export function buildCustomerQuotationPdf(
 
   // Row 3: Charges Table Box
   const tableTop = row2Top - row2Height - 10;
-  const tableHeight = 250;
+  const tableHeight = 200;
   const headerH = 20;
   drawRect(marginX, tableTop - tableHeight, contentWidth, tableHeight);
   drawLine(marginX, tableTop - headerH, marginX + contentWidth, tableTop - headerH);
@@ -323,14 +326,19 @@ export function buildCustomerQuotationPdf(
 
   let rowY = tableTop - headerH - 15;
   if (data.lines.length > 0) {
-    const maxLines = Math.min(data.lines.length, 14);
+    const maxLines = Math.min(data.lines.length, 11);
     for (let i = 0; i < maxLines; i++) {
       const line = data.lines[i];
       const label = line.description
         ? `${line.chargeCode ? `${line.chargeCode} - ` : ''}${line.description}`
         : line.chargeCode;
       drawText(truncateText(label, 42), marginX + 8, rowY, 8);
-      drawText('UNIT', colBasisX + 8, rowY, 8);
+      drawText(
+        truncateText(formatRateBasisLabel(line.basis), 12),
+        colBasisX + 8,
+        rowY,
+        8,
+      );
       drawText(line.quantity, colQtyX + 8, rowY, 8);
       drawText(line.unitPrice, colRateX + 8, rowY, 8);
       drawText(line.lineTotal, colAmtX + 8, rowY, 8);
@@ -338,7 +346,7 @@ export function buildCustomerQuotationPdf(
     }
   } else if (data.courierCharges !== null && data.courierCharges !== undefined) {
     drawText('COURIER CHARGES', marginX + 8, rowY, 8);
-    drawText('NO BASIS', colBasisX + 8, rowY, 8);
+    drawText('Lump Sum', colBasisX + 8, rowY, 8);
     drawText('1', colQtyX + 8, rowY, 8);
     drawText(data.courierCharges, colRateX + 8, rowY, 8);
     drawText(data.courierCharges, colAmtX + 8, rowY, 8);
@@ -365,28 +373,29 @@ export function buildCustomerQuotationPdf(
     true,
   );
 
-  // Footer
-  const footerY = totalTop - totalH - 22;
-  drawText(
-    'ALL CHEQUE PAYMENTS MUST BE DRAWN ON THE NAME OF " APEX GLOBAL LOGISTICS FOR IMPORT AND EXPORT OFFICES CO."',
-    marginX,
-    footerY,
-    6.8,
-  );
-  drawText('E&OE', marginX, footerY - 22, 8);
-  drawText('For APEX GLOBAL LOGISTICS', 412, footerY - 22, 8.5, true);
-  drawText(
-    'ANY DISCREPANCY SHOULD BE NOTIFIED TO US IN WRITING WITHIN 7 DAYS FROM THE QUOTATION DATE AFTER WHICH NONE WILL BE ACCEPTED',
-    marginX,
-    footerY - 46,
-    6.5,
-  );
+  // Terms & Conditions + Footer
+  const footerY = totalTop - totalH - 18;
+  drawText('TERMS & CONDITIONS', marginX, footerY, 8, true);
+  const termsLines = (data.termsAndConditions ?? '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(0, 8);
+  let termY = footerY - 12;
+  for (const tLine of termsLines) {
+    drawText(truncateText(tLine, 98), marginX, termY, 6.8);
+    termY -= 10;
+  }
+
+  const sigY = Math.max(42, termY - 10);
+  drawText('E&OE', marginX, sigY, 8);
+  drawText('For APEX GLOBAL LOGISTICS', 412, sigY, 8.5, true);
 
   // Small logo in bottom-right footer (matching company template)
-  const footerLogoTargetW = 72;
+  const footerLogoTargetW = 68;
   const footerScale = footerLogoTargetW / APEX_LOGO_BBOX.width;
   const footerTx = 472 - APEX_LOGO_BBOX.minX * footerScale;
-  const footerTy = Math.max(24, footerY - 94) - APEX_LOGO_BBOX.minY * footerScale;
+  const footerTy = Math.max(18, sigY - 52) - APEX_LOGO_BBOX.minY * footerScale;
   commands.push(
     `q ${footerScale.toFixed(6)} 0 0 ${footerScale.toFixed(6)} ${footerTx.toFixed(2)} ${footerTy.toFixed(2)} cm /ApexLogo Do Q`,
   );
