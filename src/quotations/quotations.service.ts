@@ -144,6 +144,11 @@ const QUOTATION_LIST_SELECT = {
   statusReason: true,
   chargeableWeight: true,
   courierCharges: true,
+  salesPersonId: true,
+  salesPersonName: true,
+  salesPerson: {
+    select: { id: true, userCode: true, name: true, email: true },
+  },
   createdById: true,
   createdAt: true,
   updatedAt: true,
@@ -168,6 +173,8 @@ const QUOTATION_LIST_SELECT = {
         select: {
           id: true,
           customerName: true,
+          salesPersonId: true,
+          salesPersonName: true,
           operationsDetails: true,
         },
       },
@@ -227,6 +234,11 @@ const QUOTATION_DETAIL_SELECT = {
   statusReason: true,
   chargeableWeight: true,
   courierCharges: true,
+  salesPersonId: true,
+  salesPersonName: true,
+  salesPerson: {
+    select: { id: true, userCode: true, name: true, email: true },
+  },
   createdById: true,
   createdAt: true,
   updatedAt: true,
@@ -251,6 +263,8 @@ const QUOTATION_DETAIL_SELECT = {
         select: {
           id: true,
           customerName: true,
+          salesPersonId: true,
+          salesPersonName: true,
           operationsDetails: true,
         },
       },
@@ -433,11 +447,27 @@ export class QuotationsService {
             ? totals.totalAmount
             : (courierChargesDecimal ?? totals.totalAmount);
 
+        const salesPersonId = dto.salesPersonId || null;
+        const salesPersonName = dto.salesPersonName?.trim() || null;
+        if (salesPersonId) {
+          const sp = await tx.user.findFirst({
+            where: { id: salesPersonId, isActive: true },
+            select: { id: true },
+          });
+          if (!sp) {
+            throw new UnprocessableEntityException(
+              `Active salesperson user ${salesPersonId} not found`,
+            );
+          }
+        }
+
         const quotation = await tx.quotation.create({
           data: {
             quotationNo,
             enquiryId: dto.enquiryId,
             customerId: resolvedCustomerId,
+            salesPersonId,
+            salesPersonName,
             chargeableWeight:
               dto.chargeableWeight !== undefined && dto.chargeableWeight !== null
                 ? new Prisma.Decimal(dto.chargeableWeight)

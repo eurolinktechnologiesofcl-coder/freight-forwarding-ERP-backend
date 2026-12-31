@@ -89,6 +89,11 @@ const ENQUIRY_LIST_SELECT = {
     select: {
       id: true,
       customerName: true,
+      salesPersonId: true,
+      salesPersonName: true,
+      salesPerson: {
+        select: { id: true, userCode: true, name: true, email: true },
+      },
       contactPerson: true,
       contactEmail: true,
       contactPhone: true,
@@ -129,6 +134,11 @@ const ENQUIRY_DETAIL_SELECT = {
     select: {
       id: true,
       customerName: true,
+      salesPersonId: true,
+      salesPersonName: true,
+      salesPerson: {
+        select: { id: true, userCode: true, name: true, email: true },
+      },
       contactPerson: true,
       contactEmail: true,
       contactPhone: true,

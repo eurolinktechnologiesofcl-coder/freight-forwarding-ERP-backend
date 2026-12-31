@@ -152,6 +152,19 @@ export class CreateLeadDto {
   assignedToId?: string | null;
 
   @IsOptional()
+  @ValidateIf((_: unknown, value: unknown) => value !== null && value !== '')
+  @IsUUID()
+  salesPersonId?: string | null;
+
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() || null : value,
+  )
+  @IsString()
+  @MaxLength(150)
+  salesPersonName?: string | null;
+
+  @IsOptional()
   @IsArray()
   @IsUUID(undefined, { each: true })
   selectedVendorIds?: string[];

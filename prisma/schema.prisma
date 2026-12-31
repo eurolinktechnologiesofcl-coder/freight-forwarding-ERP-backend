@@ -50,6 +50,8 @@ model User {
   reopenedAccountingPeriods    AccountingPeriod[]       @relation("AccountingPeriodReopenedBy")
   createdCustomers             Customer[]               @relation("CustomerCreatedBy")
   salesCustomers               Customer[]               @relation("CustomerSalesPerson")
+  salesLeads                   Lead[]                   @relation("LeadSalesPerson")
+  salesQuotations              Quotation[]              @relation("QuotationSalesPerson")
   holdCreditProfiles           CustomerCreditProfile[]  @relation("CreditProfileHoldBy")
   releasedCreditProfiles       CustomerCreditProfile[]  @relation("CreditProfileReleasedBy")
   updatedCreditProfiles        CustomerCreditProfile[]  @relation("CreditProfileUpdatedBy")
@@ -1309,6 +1311,8 @@ model Lead {
   cityId               String?       @map("city_id") @db.Uuid
   status               LeadStatus    @default(NEW)
   assignedToId         String?       @map("assigned_to_id") @db.Uuid
+  salesPersonId        String?       @map("sales_person_id") @db.Uuid
+  salesPersonName      String?       @map("sales_person_name") @db.VarChar(150)
   createdById          String?       @map("created_by_id") @db.Uuid
   createdAt            DateTime      @default(now()) @map("created_at")
   updatedAt            DateTime      @updatedAt @map("updated_at")
@@ -1320,12 +1324,14 @@ model Lead {
   destinationPort Port?          @relation("LeadDestinationPort", fields: [destinationPortId], references: [id], onDelete: Restrict)
   incoterm        Incoterm?      @relation(fields: [incotermId], references: [id], onDelete: Restrict)
   assignedTo User?          @relation("LeadAssignedTo", fields: [assignedToId], references: [id], onDelete: SetNull)
+  salesPerson User?         @relation("LeadSalesPerson", fields: [salesPersonId], references: [id], onDelete: SetNull)
   createdBy  User?          @relation("LeadCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   emailLogs  LeadEmailLog[]
   enquiry    SalesEnquiry?
 
   @@index([countryId, stateId, cityId])
   @@index([status, assignedToId])
+  @@index([salesPersonId])
   @@map("leads")
 }
 
@@ -1601,12 +1607,15 @@ model Quotation {
   statusReason      String?         @map("status_reason") @db.Text
   chargeableWeight  Decimal?        @map("chargeable_weight") @db.Decimal(18, 3)
   courierCharges    Decimal?        @map("courier_charges") @db.Decimal(18, 4)
+  salesPersonId     String?         @map("sales_person_id") @db.Uuid
+  salesPersonName   String?         @map("sales_person_name") @db.VarChar(150)
   createdById       String?         @map("created_by_id") @db.Uuid
   createdAt         DateTime        @default(now()) @map("created_at")
   updatedAt         DateTime        @updatedAt @map("updated_at")
 
   customer        Customer?           @relation(fields: [customerId], references: [id], onDelete: Restrict)
   enquiry         SalesEnquiry        @relation(fields: [enquiryId], references: [id], onDelete: Restrict)
+  salesPerson     User?               @relation("QuotationSalesPerson", fields: [salesPersonId], references: [id], onDelete: SetNull)
   createdBy       User?               @relation("QuotationCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   currentVersion  QuotationVersion?   @relation("QuotationCurrentVersion", fields: [currentVersionId, id], references: [id, quotationId], onDelete: Restrict)
   approvedVersion QuotationVersion?   @relation("QuotationApprovedVersion", fields: [approvedVersionId, id], references: [id, quotationId], onDelete: Restrict)
@@ -1617,6 +1626,7 @@ model Quotation {
   @@unique([approvedVersionId, id])
   @@index([customerId, status])
   @@index([enquiryId])
+  @@index([salesPersonId])
   @@map("quotations")
 }
 

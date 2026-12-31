@@ -85,6 +85,8 @@ interface LockedLeadRow {
   city_id: string | null;
   status: LeadStatus;
   assigned_to_id: string | null;
+  sales_person_id: string | null;
+  sales_person_name: string | null;
   updated_at: Date;
 }
 
@@ -161,6 +163,11 @@ const LEAD_SELECT = {
   assignedTo: {
     select: { id: true, name: true, email: true, isActive: true },
   },
+  salesPersonId: true,
+  salesPersonName: true,
+  salesPerson: {
+    select: { id: true, userCode: true, name: true, email: true },
+  },
   enquiry: {
     select: { id: true, enquiryNo: true, status: true },
   },
@@ -178,6 +185,8 @@ export class LeadsService {
     const stateId = dto.stateId ?? null;
     const cityId = dto.cityId ?? null;
     const assignedToId = dto.assignedToId ?? null;
+    const salesPersonId = dto.salesPersonId || null;
+    const salesPersonName = dto.salesPersonName?.trim() || null;
     const incotermId = dto.incotermId ?? null;
     const originPortId = dto.originPortId ?? null;
     const destinationPortId = dto.destinationPortId ?? null;
@@ -200,6 +209,9 @@ export class LeadsService {
       }
       if (assignedToId) {
         await this.lockAndValidateActiveUser(tx, assignedToId);
+      }
+      if (salesPersonId) {
+        await this.lockAndValidateActiveUser(tx, salesPersonId);
       }
 
       const originText =
@@ -248,6 +260,8 @@ export class LeadsService {
           cityId,
           status: LeadStatus.NEW,
           assignedToId,
+          salesPersonId,
+          salesPersonName,
           createdById: actorId,
         },
         select: LEAD_SELECT,
@@ -600,7 +614,19 @@ export class LeadsService {
         stateId: nextStateId,
         cityId: nextCityId,
         assignedToId: nextAssignedToId,
+        salesPersonId:
+          dto.salesPersonId !== undefined
+            ? dto.salesPersonId || null
+            : locked.sales_person_id,
+        salesPersonName:
+          dto.salesPersonName !== undefined
+            ? dto.salesPersonName?.trim() || null
+            : locked.sales_person_name,
       };
+
+      if (dto.salesPersonId) {
+        await this.lockAndValidateActiveUser(tx, dto.salesPersonId);
+      }
 
       if (
         dto.incotermId !== undefined &&
@@ -632,6 +658,8 @@ export class LeadsService {
         stateId: locked.state_id,
         cityId: locked.city_id,
         assignedToId: locked.assigned_to_id,
+        salesPersonId: locked.sales_person_id,
+        salesPersonName: locked.sales_person_name,
       };
 
       const beforeDiff: Record<string, unknown> = {};
@@ -1649,6 +1677,8 @@ export class LeadsService {
         city_id,
         status,
         assigned_to_id,
+        sales_person_id,
+        sales_person_name,
         updated_at
       FROM leads
       WHERE id = ${id}::uuid
