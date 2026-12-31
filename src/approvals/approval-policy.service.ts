@@ -1,3 +1,4 @@
+
 import { Injectable, UnprocessableEntityException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { ApprovalTargetContext } from './approval-target-handler.interface.js';
@@ -133,9 +134,84 @@ export class ApprovalPolicyService {
     }
 
     if (evaluated.length === 0) {
-      throw new UnprocessableEntityException(
-        `No active matching approval policy found for ${context.entityType}`,
-      );
+      const adminRole =
+        typeof tx.role?.findFirst === 'function'
+          ? await tx.role.findFirst({
+              where: {
+                name: {
+                  in: ['System Administrator', 'Admin', 'Approver (Manager)'],
+                },
+              },
+              orderBy: { name: 'desc' },
+              select: { id: true },
+            })
+          : null;
+
+      if (!adminRole || typeof tx.approvalPolicy?.upsert !== 'function') {
+        throw new UnprocessableEntityException(
+          `No active matching approval policy found for ${context.entityType}`,
+        );
+      }
+
+      const defaultCode = `DEFAULT_${context.entityType}`.slice(0, 40);
+      const defaultPolicy = await tx.approvalPolicy.upsert({
+        where: { code: defaultCode },
+        update: { isActive: true },
+        create: {
+          code: defaultCode,
+          name: `Default Admin Approval (${context.entityType})`,
+          entityType: context.entityType,
+          priority: 999,
+          isActive: true,
+          steps: {
+            create: [
+              {
+                stepOrder: 1,
+                roleId: adminRole.id,
+                isRequired: true,
+              },
+            ],
+          },
+        },
+        include: {
+          steps: { orderBy: { stepOrder: 'asc' } },
+        },
+      });
+
+      const activeSteps =
+        defaultPolicy.steps.length > 0
+          ? defaultPolicy.steps
+          : [
+              await tx.approvalPolicyStep.create({
+                data: {
+                  policyId: defaultPolicy.id,
+                  stepOrder: 1,
+                  roleId: adminRole.id,
+                  isRequired: true,
+                },
+              }),
+            ];
+
+      return {
+        policy: {
+          id: defaultPolicy.id,
+          code: defaultPolicy.code,
+          name: defaultPolicy.name,
+          currencyId: defaultPolicy.currencyId,
+          minAmount: defaultPolicy.minAmount,
+          maxAmount: defaultPolicy.maxAmount,
+          minMarginPercent: defaultPolicy.minMarginPercent,
+          priority: defaultPolicy.priority,
+        },
+        steps: activeSteps.map((s) => ({
+          id: s.id,
+          stepOrder: s.stepOrder,
+          roleId: s.roleId,
+          isRequired: s.isRequired,
+        })),
+        matchedAmount: context.baseAmount,
+        matchedCurrencyId: context.baseCurrencyId ?? context.currencyId,
+      };
     }
 
     evaluated.sort((a, b) => {
