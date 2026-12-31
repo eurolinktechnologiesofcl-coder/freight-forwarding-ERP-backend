@@ -3153,6 +3153,9 @@ model ArReceipt {
   amountBase      Decimal         @map("amount_base") @db.Decimal(20, 6)
   paymentMethod   ApPaymentMethod @map("payment_method")
   referenceNo     String?         @map("reference_no") @db.VarChar(100)
+  manualReceiptNo String?         @map("manual_receipt_no") @db.VarChar(60)
+  checkNumber     String?         @map("check_number") @db.VarChar(60)
+  bankName        String?         @map("bank_name") @db.VarChar(120)
   bankGlAccountId String          @map("bank_gl_account_id") @db.Uuid
   status          ArReceiptStatus @default(DRAFT)
   journalEntryId  String?         @unique @map("journal_entry_id") @db.Uuid

@@ -172,6 +172,30 @@ export class CreateArReceiptDto {
     typeof value === 'string' ? value.trim() : value,
   )
   @IsString()
+  @MaxLength(60)
+  manualReceiptNo?: string;
+
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
+  @MaxLength(60)
+  checkNumber?: string;
+
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
+  @MaxLength(120)
+  bankName?: string;
+
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
   @MaxLength(2000)
   notes?: string;
 

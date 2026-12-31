@@ -9,6 +9,9 @@ export interface CustomerReceiptPdfInput {
   status: string;
   paymentMethod: string;
   referenceNo?: string;
+  manualReceiptNo?: string;
+  checkNumber?: string;
+  bankName?: string;
   currencyCode: string;
   totalAmount: string;
   bankAccountLabel?: string;
@@ -192,8 +195,8 @@ export function buildCustomerReceiptPdf(data: CustomerReceiptPdfInput): Buffer {
 
   const rightBoxX = marginX + 274;
   const rightBoxW = contentW - 274;
-  fillRect(rightBoxX, 622, rightBoxW, 112, [0.97, 0.98, 0.99]);
-  strokeRect(rightBoxX, 622, rightBoxW, 112);
+  fillRect(rightBoxX, 594, rightBoxW, 140, [0.97, 0.98, 0.99]);
+  strokeRect(rightBoxX, 594, rightBoxW, 140);
   drawText('RECEIPT DETAILS', rightBoxX + 10, 720, 8, true, [0.39, 0.45, 0.55]);
 
   const detailRows: Array<[string, string]> = [
@@ -201,18 +204,21 @@ export function buildCustomerReceiptPdf(data: CustomerReceiptPdfInput): Buffer {
     ['Receipt Date', data.receiptDate],
     ['Status', data.status],
     ['Payment Method', data.paymentMethod],
+    ['Manual Receipt #', data.manualReceiptNo || '-'],
+    ['Check Number', data.checkNumber || '-'],
+    ['Bank Name', truncateText(data.bankName || '-', 24)],
     ['Reference No', data.referenceNo || '-'],
     ['Deposit Account', truncateText(data.bankAccountLabel || '-', 24)],
   ];
   let rightY = 704;
   for (const [label, val] of detailRows) {
-    drawText(label, rightBoxX + 10, rightY, 8.5, false, [0.39, 0.45, 0.55]);
-    drawRightText(val, rightEdge - 10, rightY, 8.5, true);
-    rightY -= 14;
+    drawText(label, rightBoxX + 10, rightY, 8, false, [0.39, 0.45, 0.55]);
+    drawRightText(val, rightEdge - 10, rightY, 8, true);
+    rightY -= 12.5;
   }
 
   // Amount Received Highlight Box
-  y = 580;
+  y = 562;
   fillRect(marginX, y, contentW, 30, [1.0, 0.96, 0.92]);
   strokeRect(marginX, y, contentW, 30, [1.0, 0.72, 0.5]);
   drawText('TOTAL AMOUNT RECEIVED', marginX + 12, y + 11, 9.5, true, [0.6, 0.24, 0.0]);
