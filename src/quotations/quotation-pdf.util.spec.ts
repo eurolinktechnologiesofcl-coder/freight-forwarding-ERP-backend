@@ -114,10 +114,32 @@ describe('buildCustomerQuotationPdf', () => {
             taxAmount: '0.000',
             lineTotal: '15.000',
           },
+          {
+            lineNo: 5,
+            chargeCode: 'FCL',
+            description: 'Ocean Freight 40ft HC with a long description that wraps cleanly inside CHARGES',
+            basis: 'PER_CONTAINER',
+            quantity: '2',
+            unitPrice: '500.000',
+            taxPercent: '0',
+            taxAmount: '0.000',
+            lineTotal: '1000.000',
+          },
+          {
+            lineNo: 6,
+            chargeCode: 'EXW',
+            description: 'Ex-Works Origin Pickup',
+            basis: 'EX_WORKS',
+            quantity: '1',
+            unitPrice: '100.000',
+            taxPercent: '0',
+            taxAmount: '0.000',
+            lineTotal: '100.000',
+          },
         ],
-        subtotal: '290.000',
+        subtotal: '1390.000',
         taxTotal: '0.000',
-        grandTotal: '290.000',
+        grandTotal: '1390.000',
       }),
     );
 
@@ -128,8 +150,11 @@ describe('buildCustomerQuotationPdf', () => {
     expect(text).toContain('Per CBM');
     expect(text).toContain('Lump Sum');
     expect(text).toContain('Per Shipment');
-    expect(text).toContain('Subtotal: KWD 290.000');
-    expect(text).toContain('KWD 290.000');
+    expect(text).toContain('Per Container');
+    expect(text).not.toContain('Per Conta...');
+    expect(text).toContain('Ex-Works');
+    expect(text).toContain('Subtotal: KWD 1390.000');
+    expect(text).toContain('KWD 1390.000');
     expect(text).toContain('Page 1 of 1');
     expect(text).not.toContain('Buying');
     expect(text).not.toContain('Margin');
@@ -172,6 +197,11 @@ describe('buildCustomerQuotationPdf', () => {
     // Table header repeated on continuation page
     const headerMatches = text.match(/\(CHARGES\) Tj/g) ?? [];
     expect(headerMatches.length).toBeGreaterThanOrEqual(2);
+
+    // Full basis labels preserved across pages
+    expect(text).toContain('Per Container');
+    expect(text).not.toContain('Per Conta...');
+    expect(text).toContain('Ex-Works');
 
     // Grand total printed once after final line
     const totalMatches = text.match(/\(KWD 280\.000\) Tj/g) ?? [];

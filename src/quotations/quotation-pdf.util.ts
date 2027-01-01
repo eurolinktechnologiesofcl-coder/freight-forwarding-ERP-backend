@@ -399,7 +399,7 @@ export function buildCustomerQuotationPdf(
   });
 
   // Row 3: Charges Table Box (multi-page capable)
-  const colBasisX = marginX + 250;
+  const colBasisX = marginX + 240;
   const colQtyX = marginX + 315;
   const colRateX = marginX + 365;
   const colAmtX = marginX + 440;
@@ -435,7 +435,7 @@ export function buildCustomerQuotationPdf(
       const label = line.description
         ? `${line.chargeCode ? `${line.chargeCode} - ` : ''}${line.description}`
         : line.chargeCode;
-      const wrappedDesc = wrapParagraphLines(label, 42);
+      const wrappedDesc = wrapParagraphLines(label, 40);
       const descLines = wrappedDesc.length > 0 ? wrappedDesc : ['-'];
       const rowHeightNeeded = descLines.length * 11 + 4;
 
@@ -449,7 +449,7 @@ export function buildCustomerQuotationPdf(
 
       drawText(descLines[0], marginX + 8, rowY, 8);
       drawText(
-        truncateText(formatRateBasisLabel(line.basis), 12),
+        truncateText(formatRateBasisLabel(line.basis), 16),
         colBasisX + 8,
         rowY,
         8,
