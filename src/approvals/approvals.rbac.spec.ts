@@ -207,4 +207,29 @@ describe('Approvals RBAC & Validation Integration', () => {
       .set('Authorization', `Bearer ${token}`)
       .expect(400);
   });
+
+  it('allows Admin with explicit approvals.* permissions to open Approval Inbox, approve, and reject', async () => {
+    const adminToken = signTokenForRoles([
+      ['users.create', 'roles.assign', 'approvals.read', 'approvals.approve', 'approvals.reject'],
+    ]);
+
+    await request(app.getHttpServer())
+      .get('/approvals')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    await request(app.getHttpServer())
+      .get(`/approvals/${requestId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    await request(app.getHttpServer())
+      .post(`/approvals/${requestId}/approve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ comment: 'Approved by Admin' })
+      .expect(200);
+    await request(app.getHttpServer())
+      .post(`/approvals/${requestId}/reject`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ comment: 'Rejected by Admin' })
+      .expect(200);
+  });
 });

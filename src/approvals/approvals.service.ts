@@ -467,6 +467,7 @@ export class ApprovalsService {
             preRead.targetId,
             handler,
             actorId,
+            { allowSystemAdminOverride: true },
           );
 
         const now = new Date();
@@ -554,6 +555,7 @@ export class ApprovalsService {
             preRead.targetId,
             handler,
             actorId,
+            { allowSystemAdminOverride: true },
           );
 
         const now = new Date();
@@ -665,6 +667,7 @@ export class ApprovalsService {
             preRead.targetId,
             handler,
             actorId,
+            { allowSystemAdminOverride: false },
           );
 
         if (currentStep.is_required) {
@@ -840,6 +843,9 @@ export class ApprovalsService {
     expectedTargetId: string,
     handler: ReturnType<ApprovalTargetHandlerRegistry['getHandler']>,
     actorId: string,
+    options: { allowSystemAdminOverride: boolean } = {
+      allowSystemAdminOverride: false,
+    },
   ): Promise<{
     context: ApprovalTargetContext;
     request: ApprovalRequest;
@@ -893,24 +899,44 @@ export class ApprovalsService {
       );
     }
 
-    // Verify active user holds requiredRoleId
-    const roleMatch = await tx.$queryRaw<Array<{ id: string }>>`
-      SELECT ur.id
-      FROM user_roles ur
-      JOIN users u ON u.id = ur.user_id
-      WHERE ur.user_id = ${actorId}::uuid
-        AND ur.role_id = ${currentStep.required_role_id}::uuid
-        AND u.is_active = true
-      LIMIT 1
-    `;
-    if (roleMatch.length === 0) {
-      throw new ForbiddenException(
-        `User does not hold the required role for approval step ${currentStep.step_order}`,
-      );
+    // Scoped System Administrator exception applies ONLY to approve/reject actions,
+    // never to skipStep. Explicit endpoint permissions (approvals.approve /
+    // approvals.reject) are still enforced by PermissionsGuard.
+    let isSystemAdminOverride = false;
+    if (options.allowSystemAdminOverride) {
+      const adminRoleMatch = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT ur.id
+        FROM user_roles ur
+        JOIN users u ON u.id = ur.user_id
+        JOIN roles r ON r.id = ur.role_id
+        WHERE ur.user_id = ${actorId}::uuid
+          AND LOWER(TRIM(r.name)) = 'system administrator'
+          AND u.is_active = true
+        LIMIT 1
+      `;
+      isSystemAdminOverride = adminRoleMatch.length > 0;
     }
 
-    // Verify maker-checker from immutable snapshot
-    handler.validateMakerChecker(actorId, context, request);
+    if (!isSystemAdminOverride) {
+      // Verify active user holds requiredRoleId
+      const roleMatch = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT ur.id
+        FROM user_roles ur
+        JOIN users u ON u.id = ur.user_id
+        WHERE ur.user_id = ${actorId}::uuid
+          AND ur.role_id = ${currentStep.required_role_id}::uuid
+          AND u.is_active = true
+        LIMIT 1
+      `;
+      if (roleMatch.length === 0) {
+        throw new ForbiddenException(
+          `User does not hold the required role for approval step ${currentStep.step_order}`,
+        );
+      }
+
+      // Verify maker-checker from immutable snapshot
+      handler.validateMakerChecker(actorId, context, request);
+    }
 
     return { context, request, steps, currentStep };
   }

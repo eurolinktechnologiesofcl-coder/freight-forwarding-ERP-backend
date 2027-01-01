@@ -265,9 +265,23 @@ export class ApprovalPolicyService {
         LIMIT 1
       `;
       if (activeUserRows.length === 0) {
-        throw new UnprocessableEntityException(
-          `Approval policy "${winner.row.code}" references role ${roleId} with no active approvers`,
-        );
+        const activeSysAdminRows = await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT u.id
+          FROM user_roles ur
+          JOIN users u ON u.id = ur.user_id
+          JOIN roles r ON r.id = ur.role_id
+          JOIN role_permissions rp ON rp.role_id = r.id
+          JOIN permissions p ON p.id = rp.permission_id
+          WHERE LOWER(TRIM(r.name)) = 'system administrator'
+            AND u.is_active = true
+            AND p.name = 'approvals.approve'
+          LIMIT 1
+        `;
+        if ((activeSysAdminRows?.length ?? 0) === 0) {
+          throw new UnprocessableEntityException(
+            `Approval policy "${winner.row.code}" references role ${roleId} with no active approvers`,
+          );
+        }
       }
     }
 
