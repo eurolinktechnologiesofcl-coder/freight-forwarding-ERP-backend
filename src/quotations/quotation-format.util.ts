@@ -34,7 +34,7 @@ export function formatQuotationFreightMode(
 export function formatRateBasisLabel(basis?: string | null): string {
   switch ((basis ?? '').trim().toUpperCase()) {
     case 'PER_KG':
-      return 'Per kg';
+      return 'Per KG';
     case 'PER_CBM':
       return 'Per CBM';
     case 'PER_CONTAINER':

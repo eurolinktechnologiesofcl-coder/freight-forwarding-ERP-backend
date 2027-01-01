@@ -403,6 +403,7 @@ const QUOTATION_DETAIL_SELECT = {
           lineNo: true,
           chargeCodeId: true,
           description: true,
+          basis: true,
           quantity: true,
           unitPrice: true,
           taxTypeId: true,
@@ -535,24 +536,11 @@ export class QuotationsService {
           },
         });
 
-        const enqLead = await tx.salesEnquiry.findUnique({
-          where: { id: dto.enquiryId },
-          select: {
-            mode: true,
-            lead: { select: { operationsDetails: true } },
-          },
-        });
-        const enqLeadOps = enqLead?.lead?.operationsDetails as
-          | { loadType?: string }
-          | null
-          | undefined;
-        const resolvedTerms =
-          dto.termsAndConditions !== undefined
-            ? dto.termsAndConditions
-            : getDefaultQuotationTerms(
-                enqLead?.mode ?? null,
-                enqLeadOps?.loadType ?? null,
-              );
+        const resolvedTerms = await this.resolveTermsForEnquiry(
+          tx,
+          dto.enquiryId,
+          dto.termsAndConditions,
+        );
 
         const version = await tx.quotationVersion.create({
           data: {
@@ -816,6 +804,12 @@ export class QuotationsService {
       });
       const nextVersionNo = (latest?.versionNo ?? 0) + 1;
 
+      const resolvedTerms = await this.resolveTermsForEnquiry(
+        tx,
+        preQuotation.enquiryId,
+        dto.termsAndConditions,
+      );
+
       const version = await tx.quotationVersion.create({
         data: {
           quotationId,
@@ -828,6 +822,7 @@ export class QuotationsService {
           taxTotal: totals.taxTotal,
           totalAmount: versionTotalAmount,
           validUntil,
+          termsAndConditions: resolvedTerms,
           status: QuotationVersionStatus.DRAFT,
           isLocked: false,
           createdById: actorId,
@@ -838,6 +833,7 @@ export class QuotationsService {
                     lineNo: l.lineNo,
                     chargeCodeId: l.chargeCodeId,
                     description: l.description,
+                    basis: l.basis,
                     quantity: l.quantity,
                     unitPrice: l.unitPrice,
                     taxTypeId: l.taxTypeId,
@@ -2280,6 +2276,34 @@ export class QuotationsService {
       enquiryCustomerId: enq?.customerId ?? null,
       costingId: cv?.costingId ?? null,
     };
+  }
+
+  private async resolveTermsForEnquiry(
+    tx: Prisma.TransactionClient,
+    enquiryId: string,
+    providedTerms: string | null | undefined,
+  ): Promise<string | null> {
+    if (providedTerms !== undefined) {
+      return providedTerms;
+    }
+    const enqLead =
+      typeof tx.salesEnquiry?.findUnique === 'function'
+        ? await tx.salesEnquiry.findUnique({
+            where: { id: enquiryId },
+            select: {
+              mode: true,
+              lead: { select: { operationsDetails: true } },
+            },
+          })
+        : null;
+    const enqLeadOps = enqLead?.lead?.operationsDetails as
+      | { loadType?: string }
+      | null
+      | undefined;
+    return getDefaultQuotationTerms(
+      enqLead?.mode ?? null,
+      enqLeadOps?.loadType ?? null,
+    );
   }
 
   private resolveAndCalculateLines(

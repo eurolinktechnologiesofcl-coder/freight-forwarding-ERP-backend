@@ -13,6 +13,7 @@ import {
 } from '@prisma/client';
 import { vi } from 'vitest';
 import type { PrismaService } from '../database/prisma.service.js';
+import { getDefaultQuotationTerms } from './quotation-format.util.js';
 import { QuotationsService } from './quotations.service.js';
 
 describe('QuotationsService Unit', () => {
@@ -476,5 +477,201 @@ describe('QuotationsService Unit', () => {
     await expect(
       service.updateFollowUp(quotationId, 'fu-1', { notes: 'Edit' }, actorId),
     ).rejects.toThrow(ConflictException);
+  });
+
+  it('createVersion persists per-line basis and customized multi-line termsAndConditions', async () => {
+    const secondChargeCodeId = '88888888-8888-4888-8888-888888888888';
+    const customTerms = '1. Custom Sea FCL Rate.\n2. Valid 7 days only.';
+
+    prismaMock.quotation.findUnique.mockResolvedValueOnce({
+      id: quotationId,
+      enquiryId,
+      customerId: null,
+    });
+    txMock.$queryRaw
+      .mockResolvedValueOnce([
+        {
+          id: enquiryId,
+          status: EnquiryStatus.OPEN,
+          enquiry_no: 'ENQ-1',
+          customer_id: null,
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          id: currencyId,
+          code: 'KWD',
+          decimal_places: 3,
+          is_base: true,
+          is_active: true,
+        },
+      ])
+      .mockResolvedValueOnce([{ id: chargeCodeId, is_active: true }])
+      .mockResolvedValueOnce([{ id: secondChargeCodeId, is_active: true }])
+      .mockResolvedValueOnce([
+        {
+          id: quotationId,
+          quotation_no: 'QUO-001',
+          enquiry_id: enquiryId,
+          customer_id: null,
+          current_version_id: versionId,
+          approved_version_id: null,
+          status: QuotationStatus.DRAFT,
+        },
+      ]);
+    txMock.quotationVersion.findFirst.mockResolvedValueOnce({ versionNo: 1 });
+
+    await service.createVersion(
+      quotationId,
+      {
+        currencyId,
+        validUntil: '2027-02-01',
+        termsAndConditions: customTerms,
+        lines: [
+          {
+            lineNo: 1,
+            chargeCodeId,
+            description: 'Ocean Freight 40ft',
+            basis: 'PER_CONTAINER',
+            quantity: 2,
+            unitPrice: 500,
+          },
+          {
+            lineNo: 2,
+            chargeCodeId: secondChargeCodeId,
+            description: 'Ex-Works Pickup',
+            basis: 'EX_WORKS',
+            quantity: 1,
+            unitPrice: 150,
+          },
+        ],
+      },
+      actorId,
+    );
+
+    expect(txMock.quotationVersion.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          versionNo: 2,
+          termsAndConditions: customTerms,
+          lines: {
+            create: [
+              expect.objectContaining({
+                lineNo: 1,
+                chargeCodeId,
+                basis: 'PER_CONTAINER',
+              }),
+              expect.objectContaining({
+                lineNo: 2,
+                chargeCodeId: secondChargeCodeId,
+                basis: 'EX_WORKS',
+              }),
+            ],
+          },
+        }),
+      }),
+    );
+  });
+
+  it('createVersion applies default mode terms when termsAndConditions is omitted', async () => {
+    prismaMock.quotation.findUnique.mockResolvedValueOnce({
+      id: quotationId,
+      enquiryId,
+      customerId: null,
+    });
+    txMock.$queryRaw
+      .mockResolvedValueOnce([
+        {
+          id: enquiryId,
+          status: EnquiryStatus.OPEN,
+          enquiry_no: 'ENQ-1',
+          customer_id: null,
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          id: currencyId,
+          code: 'KWD',
+          decimal_places: 3,
+          is_base: true,
+          is_active: true,
+        },
+      ])
+      .mockResolvedValueOnce([{ id: chargeCodeId, is_active: true }])
+      .mockResolvedValueOnce([
+        {
+          id: quotationId,
+          quotation_no: 'QUO-001',
+          enquiry_id: enquiryId,
+          customer_id: null,
+          current_version_id: versionId,
+          approved_version_id: null,
+          status: QuotationStatus.DRAFT,
+        },
+      ]);
+    txMock.quotationVersion.findFirst.mockResolvedValueOnce({ versionNo: 1 });
+    (txMock as Record<string, unknown>).salesEnquiry = {
+      findUnique: vi.fn().mockResolvedValue({
+        mode: 'SEA',
+        lead: { operationsDetails: { loadType: 'FCL' } },
+      }),
+    };
+
+    await service.createVersion(
+      quotationId,
+      {
+        currencyId,
+        validUntil: '2027-02-01',
+        lines: [
+          {
+            lineNo: 1,
+            chargeCodeId,
+            basis: 'PER_CONTAINER',
+            quantity: 1,
+            unitPrice: 400,
+          },
+        ],
+      },
+      actorId,
+    );
+
+    expect(txMock.quotationVersion.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          termsAndConditions: getDefaultQuotationTerms('SEA', 'FCL'),
+        }),
+      }),
+    );
+  });
+
+  it('getQuotationById selects basis in nested version lines', async () => {
+    prismaMock.quotation.findUnique.mockResolvedValueOnce({
+      id: quotationId,
+      versions: [
+        {
+          id: versionId,
+          lines: [{ id: 'line-1', lineNo: 1, basis: 'PER_CBM' }],
+        },
+      ],
+    });
+
+    const detail = await service.getQuotationById(quotationId);
+    expect(detail.versions[0].lines[0].basis).toBe('PER_CBM');
+    expect(prismaMock.quotation.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: quotationId },
+        select: expect.objectContaining({
+          versions: expect.objectContaining({
+            select: expect.objectContaining({
+              lines: expect.objectContaining({
+                select: expect.objectContaining({
+                  basis: true,
+                }),
+              }),
+            }),
+          }),
+        }),
+      }),
+    );
   });
 });
