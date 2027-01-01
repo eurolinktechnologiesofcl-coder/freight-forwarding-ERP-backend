@@ -17,6 +17,8 @@ import {
   TransportMode,
 } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
+import { buildJobBookingPdf } from '../jobs/job-pdf.util.js';
+import { formatQuotationFreightMode } from '../quotations/quotation-format.util.js';
 import type { CancelBookingDto } from './dto/cancel-booking.dto.js';
 import type { CreateBookingFromQuotationDto } from './dto/create-booking-from-quotation.dto.js';
 import type { ListBookingsQueryDto } from './dto/list-bookings-query.dto.js';
@@ -113,6 +115,9 @@ const bookingInclude = {
                 select: {
                   id: true,
                   customerName: true,
+                  origin: true,
+                  destination: true,
+                  notes: true,
                   operationsDetails: true,
                 },
               },
@@ -885,5 +890,89 @@ export class BookingsService {
         description: JSON.stringify(details),
       },
     });
+  }
+
+  async generateBookingPdf(id: string): Promise<{
+    filename: string;
+    buffer: Buffer;
+  }> {
+    const booking = await this.getBookingById(id);
+    const enq = booking.quotationVersion?.quotation?.enquiry;
+    const lead = enq?.lead;
+    const leadOps = (lead?.operationsDetails ?? {}) as {
+      loadType?: string;
+    };
+
+    const origin = booking.originPort
+      ? `${booking.originPort.code} - ${booking.originPort.name}`
+      : (lead?.origin ?? '-');
+    const destination = booking.destinationPort
+      ? `${booking.destinationPort.code} - ${booking.destinationPort.name}`
+      : (lead?.destination ?? '-');
+
+    const detailRows: Array<[string, string]> = [];
+    if (booking.incoterm) {
+      detailRows.push([
+        'Incoterm',
+        `${booking.incoterm.code} - ${booking.incoterm.name}`,
+      ]);
+    }
+    if (leadOps?.loadType) {
+      detailRows.push(['Load Type', leadOps.loadType]);
+    }
+    if (enq?.cargoDescription) {
+      detailRows.push(['Cargo Description', enq.cargoDescription]);
+    }
+    if (enq?.commodityDescription) {
+      detailRows.push(['Commodity', enq.commodityDescription]);
+    }
+    if (enq?.weight !== null && enq?.weight !== undefined) {
+      detailRows.push(['Gross Weight', `${String(enq.weight)} kg`]);
+    }
+    if (enq?.packageCount !== null && enq?.packageCount !== undefined) {
+      detailRows.push(['Number of Packages', String(enq.packageCount)]);
+    }
+    if (Array.isArray(enq?.packageDimensions) && enq.packageDimensions.length > 0) {
+      const dimStr = enq.packageDimensions
+        .map((rawD: unknown, idx: number) => {
+          const d = (rawD && typeof rawD === 'object'
+            ? rawD
+            : {}) as Record<string, unknown>;
+          const l = d.length ?? '-';
+          const w = d.width ?? '-';
+          const h = d.height ?? '-';
+          const u = d.unit ?? 'cm';
+          const cbm = d.cbm ? ` (${d.cbm} CBM)` : '';
+          return `#${idx + 1}: ${l}x${w}x${h} ${u}${cbm}`;
+        })
+        .join('; ');
+      detailRows.push(['Package Dimensions', dimStr]);
+    }
+    if (lead?.notes) {
+      detailRows.push(['Notes', lead.notes]);
+    }
+
+    const buffer = buildJobBookingPdf({
+      jobNo: booking.job?.jobNo ?? booking.bookingNo,
+      jobTypeLabel: booking.job
+        ? 'Confirmed Booking / Job'
+        : 'Booking Confirmation',
+      createdDate: booking.createdAt.toISOString().slice(0, 10),
+      mode: formatQuotationFreightMode(booking.mode, leadOps?.loadType ?? null),
+      status: booking.status,
+      customerName: booking.customer?.name ?? lead?.customerName ?? '-',
+      customerCode: booking.customer?.code ?? '-',
+      origin,
+      destination,
+      currencyCode: '-',
+      quotationNo: booking.quotationVersion?.quotation?.quotationNo ?? null,
+      bookingNo: booking.bookingNo,
+      detailRows,
+    });
+
+    return {
+      filename: `${booking.job?.jobNo ?? booking.bookingNo}.pdf`,
+      buffer,
+    };
   }
 }

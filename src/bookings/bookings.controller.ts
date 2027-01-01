@@ -8,7 +8,9 @@ import {
   ParseUUIDPipe,
   Post,
   Query,
+  Res,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator.js';
 import type { AuthenticatedUser } from '../auth/strategies/jwt.strategy.js';
@@ -36,6 +38,21 @@ export class BookingsController {
   @RequirePermissions('bookings.read')
   listBookings(@Query() query: ListBookingsQueryDto) {
     return this.bookingsService.listBookings(query);
+  }
+
+  @Get(':id/pdf')
+  @RequirePermissions('bookings.read')
+  async downloadBookingPdf(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Res() res: Response,
+  ) {
+    const { filename, buffer } = await this.bookingsService.generateBookingPdf(id);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${filename}"`,
+    );
+    res.send(buffer);
   }
 
   @Get(':id')

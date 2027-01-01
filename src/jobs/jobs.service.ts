@@ -67,9 +67,18 @@ const JOB_INCLUDE = {
               enquiry: {
                 select: {
                   id: true,
+                  cargoDescription: true,
+                  commodityDescription: true,
+                  weight: true,
+                  packageCount: true,
+                  packageDimensions: true,
+                  incoterm: { select: { code: true, name: true } },
                   lead: {
                     select: {
                       id: true,
+                      origin: true,
+                      destination: true,
+                      notes: true,
                       operationsDetails: true,
                     },
                   },
@@ -1637,18 +1646,46 @@ export class JobsService {
       }
     };
 
+    const enq = job.booking?.quotationVersion?.quotation?.enquiry;
+    const lead = enq?.lead;
+    const leadOps = (lead?.operationsDetails ?? {}) as Record<string, unknown>;
+
     const origin =
       job.originText ||
       (job.originPort
         ? `${job.originPort.code} - ${job.originPort.name}`
-        : '-');
+        : (lead?.origin ?? '-'));
     const destination =
       job.destinationText ||
       (job.destinationPort
         ? `${job.destinationPort.code} - ${job.destinationPort.name}`
-        : '-');
+        : (lead?.destination ?? '-'));
 
     const detailRows: Array<[string, string]> = [];
+    if (enq?.incoterm) {
+      detailRows.push([
+        'Incoterm',
+        `${enq.incoterm.code} - ${enq.incoterm.name}`,
+      ]);
+    }
+    if (typeof leadOps.loadType === 'string' && leadOps.loadType) {
+      detailRows.push(['Load Type', leadOps.loadType]);
+    }
+    if (enq?.cargoDescription) {
+      detailRows.push(['Cargo Description', enq.cargoDescription]);
+    }
+    if (enq?.commodityDescription) {
+      detailRows.push(['Commodity', enq.commodityDescription]);
+    }
+    if (enq?.weight !== null && enq?.weight !== undefined) {
+      detailRows.push(['Gross Weight', `${String(enq.weight)} kg`]);
+    }
+    if (enq?.packageCount !== null && enq?.packageCount !== undefined) {
+      detailRows.push(['Number of Packages', String(enq.packageCount)]);
+    }
+    if (lead?.notes) {
+      detailRows.push(['Notes', lead.notes]);
+    }
     const labelMap: Array<[string, string]> = [
       ['awbNumber', 'AWB / Tracking No'],
       ['pieces', 'Pieces'],
