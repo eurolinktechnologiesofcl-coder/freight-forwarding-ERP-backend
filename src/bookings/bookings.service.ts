@@ -447,6 +447,7 @@ export class BookingsService {
         where: { id },
         data: {
           status: BookingStatus.CANCELLED,
+          cancelReason: reason,
         },
         include: bookingInclude,
       });

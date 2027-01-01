@@ -1845,6 +1845,7 @@ model Booking {
   destinationPortId  String?       @map("destination_port_id") @db.Uuid
   incotermId         String?       @map("incoterm_id") @db.Uuid
   status             BookingStatus @default(PENDING_CONFIRMATION)
+  cancelReason       String?       @map("cancel_reason") @db.Text
   confirmedAt        DateTime?     @map("confirmed_at")
   createdById        String?       @map("created_by_id") @db.Uuid
   createdAt          DateTime      @default(now()) @map("created_at")

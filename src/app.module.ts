@@ -17,6 +17,7 @@ import { ReportsModule } from './reports/reports.module.js';
 import { UsersModule } from './users/users.module.js';
 import { ApprovalPoliciesModule } from './approval-policies/approval-policies.module.js';
 import { ApprovalsModule } from './approvals/approvals.module.js';
+import { AuditLogsModule } from './audit-logs/audit-logs.module.js';
 import { BookingsModule } from './bookings/bookings.module.js';
 import { CarriersModule } from './carriers/carriers.module.js';
 import { CashBookModule } from './cash-book/cash-book.module.js';
@@ -79,6 +80,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     PayrollModule,
     ApprovalPoliciesModule,
     ApprovalsModule,
+    AuditLogsModule,
     BookingsModule,
     CarriersModule,
     CashBookModule,
