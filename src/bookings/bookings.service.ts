@@ -933,20 +933,46 @@ export class BookingsService {
       detailRows.push(['Number of Packages', String(enq.packageCount)]);
     }
     if (Array.isArray(enq?.packageDimensions) && enq.packageDimensions.length > 0) {
+      let totalCbm = 0;
       const dimStr = enq.packageDimensions
         .map((rawD: unknown, idx: number) => {
           const d = (rawD && typeof rawD === 'object'
             ? rawD
             : {}) as Record<string, unknown>;
-          const l = d.length ?? '-';
-          const w = d.width ?? '-';
-          const h = d.height ?? '-';
-          const u = d.unit ?? 'cm';
-          const cbm = d.cbm ? ` (${d.cbm} CBM)` : '';
-          return `#${idx + 1}: ${l}x${w}x${h} ${u}${cbm}`;
+          const l = Number(d.length ?? 0);
+          const w = Number(d.width ?? 0);
+          const h = Number(d.height ?? 0);
+          const u = String(d.unit ?? 'cm').toLowerCase();
+          let cbmNum =
+            d.cbm !== null && d.cbm !== undefined && Number.isFinite(Number(d.cbm))
+              ? Number(d.cbm)
+              : 0;
+          if (!(cbmNum > 0) && l > 0 && w > 0 && h > 0) {
+            const vol = l * w * h;
+            cbmNum =
+              u === 'm'
+                ? vol
+                : u === 'mm'
+                  ? vol / 1_000_000_000
+                  : u === 'in'
+                    ? vol * 0.000016387064
+                    : vol / 1_000_000;
+          }
+          totalCbm += cbmNum;
+          const cbm = cbmNum > 0 ? ` (${cbmNum.toFixed(4)} CBM)` : '';
+          const pkgWeight =
+            d.weight !== null &&
+            d.weight !== undefined &&
+            Number(d.weight) > 0
+              ? `, ${Number(d.weight)} kg`
+              : '';
+          return `#${idx + 1}: ${d.length ?? '-'}x${d.width ?? '-'}x${d.height ?? '-'} ${u}${cbm}${pkgWeight}`;
         })
         .join('; ');
       detailRows.push(['Package Dimensions', dimStr]);
+      if (totalCbm > 0) {
+        detailRows.push(['Total CBM', `${totalCbm.toFixed(4)} CBM`]);
+      }
     }
     if (lead?.notes) {
       detailRows.push(['Notes', lead.notes]);

@@ -23,6 +23,7 @@ import {
 import type { AssignLeadDto } from './dto/assign-lead.dto.js';
 import type { ConvertLeadDto } from './dto/convert-lead.dto.js';
 import type { CreateLeadDto } from './dto/create-lead.dto.js';
+import type { PackageDimensionItemDto } from './dto/package-dimension-item.dto.js';
 import type { ListLeadsQueryDto } from './dto/list-leads-query.dto.js';
 import type { UpdateLeadDto } from './dto/update-lead.dto.js';
 
@@ -152,10 +153,10 @@ const LEAD_SELECT = {
     select: { id: true, stateId: true, name: true, isActive: true },
   },
   originPort: {
-    select: { id: true, code: true, name: true },
+    select: { id: true, code: true, name: true, countryId: true },
   },
   destinationPort: {
-    select: { id: true, code: true, name: true },
+    select: { id: true, code: true, name: true, countryId: true },
   },
   incoterm: {
     select: { id: true, code: true, name: true },
@@ -172,6 +173,81 @@ const LEAD_SELECT = {
     select: { id: true, enquiryNo: true, status: true },
   },
 } satisfies Prisma.LeadSelect;
+
+function computePackageCbm(item: {
+  length?: number | null;
+  width?: number | null;
+  height?: number | null;
+  unit?: string;
+  cbm?: number | null;
+}): number {
+  const l = Number(item.length ?? 0);
+  const w = Number(item.width ?? 0);
+  const h = Number(item.height ?? 0);
+  if (l > 0 && w > 0 && h > 0) {
+    const vol = l * w * h;
+    const unit = (item.unit ?? 'cm').trim().toLowerCase();
+    const raw =
+      unit === 'm'
+        ? vol
+        : unit === 'mm'
+          ? vol / 1_000_000_000
+          : unit === 'in'
+            ? vol * 0.000016387064
+            : vol / 1_000_000;
+    return Number(raw.toFixed(6));
+  }
+  const existing = Number(item.cbm ?? 0);
+  return existing > 0 ? Number(existing.toFixed(6)) : 0;
+}
+
+function normalizePackageDimensionsPayload(
+  items: PackageDimensionItemDto[] | null | undefined,
+) {
+  if (!items || items.length === 0) {
+    return {
+      items,
+      totalCbm: null as number | null,
+      totalWeight: null as number | null,
+    };
+  }
+  let totalCbm = 0;
+  let totalWeight = 0;
+  let hasAnyWeight = false;
+  const normalized = items.map((item, idx) => {
+    const cbm = computePackageCbm(item);
+    totalCbm += cbm;
+    if (item.weight !== null && item.weight !== undefined) {
+      hasAnyWeight = true;
+      totalWeight += Number(item.weight);
+    }
+    return {
+      ...item,
+      packageNo: item.packageNo ?? idx + 1,
+      unit: (item.unit ?? 'cm').trim().toLowerCase(),
+      cbm,
+    };
+  });
+  return {
+    items: normalized,
+    totalCbm: Number(totalCbm.toFixed(6)),
+    totalWeight: hasAnyWeight ? Number(totalWeight.toFixed(3)) : null,
+  };
+}
+
+function resolveMatchingCountryIds(params: {
+  originCountryId?: string | null;
+  destinationCountryId?: string | null;
+  fallbackCountryId: string;
+}): string[] {
+  const explicit = [params.originCountryId, params.destinationCountryId].filter(
+    (id): id is string => Boolean(id),
+  );
+  if (explicit.length > 0) {
+    return Array.from(new Set(explicit));
+  }
+  return [params.fallbackCountryId];
+}
 
 @Injectable()
 export class LeadsService {
@@ -194,6 +270,20 @@ export class LeadsService {
     // Stage 1: Lock geography & user FOR SHARE, create Lead, claim QUEUED LeadEmailLogs
     const stage1 = await this.prisma.$transaction(async (tx) => {
       await this.lockAndValidateGeography(tx, { countryId, stateId, cityId });
+      if (dto.originCountryId) {
+        await this.lockAndValidateGeography(tx, {
+          countryId: dto.originCountryId,
+          stateId: null,
+          cityId: null,
+        });
+      }
+      if (dto.destinationCountryId) {
+        await this.lockAndValidateGeography(tx, {
+          countryId: dto.destinationCountryId,
+          stateId: null,
+          cityId: null,
+        });
+      }
       const originPort = originPortId
         ? await this.lockAndValidateActivePort(tx, originPortId, 'Origin Port')
         : null;
@@ -223,6 +313,34 @@ export class LeadsService {
           ? `${destinationPort.code} - ${destinationPort.name}`
           : '');
 
+      const effectiveOriginCountryId =
+        dto.originCountryId ?? originPort?.countryId ?? null;
+      const effectiveDestinationCountryId =
+        dto.destinationCountryId ?? destinationPort?.countryId ?? null;
+
+      const pkgNorm = normalizePackageDimensionsPayload(dto.packageDimensions);
+      const effectiveWeight =
+        pkgNorm.totalWeight !== null
+          ? new Prisma.Decimal(pkgNorm.totalWeight)
+          : dto.weight !== undefined && dto.weight !== null
+            ? new Prisma.Decimal(dto.weight)
+            : null;
+
+      const baseOps =
+        dto.operationsDetails && typeof dto.operationsDetails === 'object'
+          ? { ...dto.operationsDetails }
+          : {};
+      if (effectiveOriginCountryId) {
+        baseOps.originCountryId = effectiveOriginCountryId;
+      }
+      if (effectiveDestinationCountryId) {
+        baseOps.destinationCountryId = effectiveDestinationCountryId;
+      }
+      if (pkgNorm.totalCbm !== null) {
+        baseOps.totalCbm = pkgNorm.totalCbm;
+      }
+      const hasOpsKeys = Object.keys(baseOps).length > 0;
+
       const created = await tx.lead.create({
         data: {
           customerName: dto.customerName.trim(),
@@ -237,23 +355,20 @@ export class LeadsService {
           incotermId,
           cargoDescription: dto.cargoDescription ?? null,
           commodityDescription: dto.commodityDescription ?? null,
-          weight:
-            dto.weight !== undefined && dto.weight !== null
-              ? new Prisma.Decimal(dto.weight)
-              : null,
+          weight: effectiveWeight,
           packageCount: dto.packageCount ?? null,
           packageDimensions:
-            dto.packageDimensions === undefined
+            pkgNorm.items === undefined
               ? undefined
-              : dto.packageDimensions === null
+              : pkgNorm.items === null
                 ? Prisma.JsonNull
-                : (dto.packageDimensions as unknown as Prisma.InputJsonValue),
+                : (pkgNorm.items as unknown as Prisma.InputJsonValue),
           operationsDetails:
-            dto.operationsDetails === undefined
-              ? undefined
-              : dto.operationsDetails === null
-                ? Prisma.JsonNull
-                : (dto.operationsDetails as unknown as Prisma.InputJsonValue),
+            dto.operationsDetails === null && !hasOpsKeys
+              ? Prisma.JsonNull
+              : hasOpsKeys
+                ? (baseOps as unknown as Prisma.InputJsonValue)
+                : undefined,
           notes: dto.notes ?? null,
           countryId,
           stateId,
@@ -276,17 +391,21 @@ export class LeadsService {
           destination: created.destination,
           mode: created.mode,
           countryId: created.countryId,
+          originCountryId: effectiveOriginCountryId,
+          destinationCountryId: effectiveDestinationCountryId,
           stateId: created.stateId,
           cityId: created.cityId,
           status: created.status,
         },
       });
 
-      // Check existing claims (none on fresh create, keeps invariant uniform)
+      const matchingCountryIds = resolveMatchingCountryIds({
+        originCountryId: effectiveOriginCountryId,
+        destinationCountryId: effectiveDestinationCountryId,
+        fallbackCountryId: countryId,
+      });
       const matchedAgents = await this.findMatchingAgentsInTx(tx, {
-        countryId,
-        stateId,
-        cityId,
+        countryIds: matchingCountryIds,
       });
 
       const selectedVendorSet =
@@ -521,25 +640,92 @@ export class LeadsService {
           : locked.destination_port_id;
 
       const nextOriginPort =
-        dto.originPortId !== undefined &&
-        dto.originPortId !== null &&
-        dto.originPortId !== locked.origin_port_id
+        nextOriginPortId !== null
           ? await this.lockAndValidateActivePort(
               tx,
-              dto.originPortId,
+              nextOriginPortId,
               'Origin Port',
             )
           : null;
       const nextDestinationPort =
-        dto.destinationPortId !== undefined &&
-        dto.destinationPortId !== null &&
-        dto.destinationPortId !== locked.destination_port_id
+        nextDestinationPortId !== null
           ? await this.lockAndValidateActivePort(
               tx,
-              dto.destinationPortId,
+              nextDestinationPortId,
               'Destination Port',
             )
           : null;
+
+      if (dto.originCountryId) {
+        await this.lockAndValidateGeography(tx, {
+          countryId: dto.originCountryId,
+          stateId: null,
+          cityId: null,
+        });
+      }
+      if (dto.destinationCountryId) {
+        await this.lockAndValidateGeography(tx, {
+          countryId: dto.destinationCountryId,
+          stateId: null,
+          cityId: null,
+        });
+      }
+
+      const existingOps =
+        locked.operations_details &&
+        typeof locked.operations_details === 'object' &&
+        !Array.isArray(locked.operations_details)
+          ? (locked.operations_details as Record<string, unknown>)
+          : {};
+      const nextOps =
+        dto.operationsDetails !== undefined
+          ? dto.operationsDetails === null
+            ? {}
+            : { ...dto.operationsDetails }
+          : { ...existingOps };
+
+      const effectiveOriginCountryId =
+        dto.originCountryId !== undefined
+          ? dto.originCountryId
+          : nextOriginPort?.countryId ??
+            (typeof nextOps.originCountryId === 'string'
+              ? nextOps.originCountryId
+              : null);
+      const effectiveDestinationCountryId =
+        dto.destinationCountryId !== undefined
+          ? dto.destinationCountryId
+          : nextDestinationPort?.countryId ??
+            (typeof nextOps.destinationCountryId === 'string'
+              ? nextOps.destinationCountryId
+              : null);
+
+      if (effectiveOriginCountryId) {
+        nextOps.originCountryId = effectiveOriginCountryId;
+      } else {
+        delete nextOps.originCountryId;
+      }
+      if (effectiveDestinationCountryId) {
+        nextOps.destinationCountryId = effectiveDestinationCountryId;
+      } else {
+        delete nextOps.destinationCountryId;
+      }
+
+      const pkgNorm =
+        dto.packageDimensions !== undefined
+          ? normalizePackageDimensionsPayload(dto.packageDimensions)
+          : null;
+      if (pkgNorm && pkgNorm.totalCbm !== null) {
+        nextOps.totalCbm = pkgNorm.totalCbm;
+      }
+
+      const nextWeightValue =
+        pkgNorm && pkgNorm.totalWeight !== null
+          ? new Prisma.Decimal(pkgNorm.totalWeight)
+          : dto.weight !== undefined
+            ? dto.weight === null
+              ? null
+              : new Prisma.Decimal(dto.weight)
+            : locked.weight;
 
       const nextValues = {
         customerName:
@@ -583,32 +769,23 @@ export class LeadsService {
           dto.commodityDescription !== undefined
             ? dto.commodityDescription
             : locked.commodity_description,
-        weight:
-          dto.weight !== undefined
-            ? dto.weight === null
-              ? null
-              : new Prisma.Decimal(dto.weight)
-            : locked.weight,
+        weight: nextWeightValue,
         packageCount:
           dto.packageCount !== undefined
             ? dto.packageCount
             : locked.package_count,
         packageDimensions:
-          dto.packageDimensions !== undefined
-            ? dto.packageDimensions === null
+          pkgNorm !== null
+            ? pkgNorm.items === null
               ? Prisma.JsonNull
-              : (dto.packageDimensions as unknown as Prisma.InputJsonValue)
+              : (pkgNorm.items as unknown as Prisma.InputJsonValue)
             : locked.package_dimensions === null
               ? Prisma.JsonNull
               : (locked.package_dimensions as Prisma.InputJsonValue),
         operationsDetails:
-          dto.operationsDetails !== undefined
-            ? dto.operationsDetails === null
-              ? Prisma.JsonNull
-              : (dto.operationsDetails as unknown as Prisma.InputJsonValue)
-            : locked.operations_details === null
-              ? Prisma.JsonNull
-              : (locked.operations_details as Prisma.InputJsonValue),
+          Object.keys(nextOps).length === 0
+            ? Prisma.JsonNull
+            : (nextOps as unknown as Prisma.InputJsonValue),
         notes: dto.notes !== undefined ? dto.notes : locked.notes,
         countryId: nextCountryId,
         stateId: nextStateId,
@@ -701,6 +878,10 @@ export class LeadsService {
 
       const shouldNotifyMatchedAgents =
         afterDiff.countryId !== undefined ||
+        afterDiff.originPortId !== undefined ||
+        afterDiff.destinationPortId !== undefined ||
+        dto.originCountryId !== undefined ||
+        dto.destinationCountryId !== undefined ||
         afterDiff.stateId !== undefined ||
         afterDiff.cityId !== undefined ||
         locked.status === LeadStatus.NEW ||
@@ -717,10 +898,13 @@ export class LeadsService {
         };
       }
 
+      const updateMatchingCountryIds = resolveMatchingCountryIds({
+        originCountryId: effectiveOriginCountryId,
+        destinationCountryId: effectiveDestinationCountryId,
+        fallbackCountryId: updated.countryId,
+      });
       const matchedAgents = await this.findMatchingAgentsInTx(tx, {
-        countryId: updated.countryId,
-        stateId: updated.stateId,
-        cityId: updated.cityId,
+        countryIds: updateMatchingCountryIds,
       });
 
       const selectedVendorSet =
@@ -855,16 +1039,39 @@ export class LeadsService {
   async getMatchingAgents(leadId: string): Promise<MatchedAgentResult[]> {
     const lead = await this.prisma.lead.findUnique({
       where: { id: leadId },
-      select: { id: true, countryId: true, stateId: true, cityId: true },
+      select: {
+        id: true,
+        countryId: true,
+        originPort: { select: { countryId: true } },
+        destinationPort: { select: { countryId: true } },
+        operationsDetails: true,
+      },
     });
     if (!lead) {
       throw new NotFoundException(`Lead ${leadId} not found`);
     }
 
+    const ops =
+      lead.operationsDetails &&
+      typeof lead.operationsDetails === 'object' &&
+      !Array.isArray(lead.operationsDetails)
+        ? (lead.operationsDetails as Record<string, unknown>)
+        : {};
+    const originCountryId =
+      lead.originPort?.countryId ??
+      (typeof ops.originCountryId === 'string' ? ops.originCountryId : null);
+    const destinationCountryId =
+      lead.destinationPort?.countryId ??
+      (typeof ops.destinationCountryId === 'string'
+        ? ops.destinationCountryId
+        : null);
+
     return this.findMatchingAgentsInTx(this.prisma, {
-      countryId: lead.countryId,
-      stateId: lead.stateId,
-      cityId: lead.cityId,
+      countryIds: resolveMatchingCountryIds({
+        originCountryId,
+        destinationCountryId,
+        fallbackCountryId: lead.countryId,
+      }),
     });
   }
 
@@ -1391,18 +1598,28 @@ export class LeadsService {
 
   private async findMatchingAgentsInTx(
     db: Prisma.TransactionClient | PrismaService,
-    location: { countryId: string; stateId: string | null; cityId: string | null },
+    location: { countryIds?: string[]; countryId?: string },
   ): Promise<MatchedAgentResult[]> {
+    const countryIds = Array.from(
+      new Set(
+        location.countryIds && location.countryIds.length > 0
+          ? location.countryIds
+          : location.countryId
+            ? [location.countryId]
+            : [],
+      ),
+    );
+
     const coverageOr: Prisma.VendorCoverageWhereInput[] = [
       { allCountries: true },
-      { countryId: location.countryId },
+      ...(countryIds.length > 0 ? [{ countryId: { in: countryIds } }] : []),
     ];
 
     const vendors = await db.vendor.findMany({
       where: {
         isActive: true,
         OR: [
-          { countryId: location.countryId },
+          ...(countryIds.length > 0 ? [{ countryId: { in: countryIds } }] : []),
           {
             coverages: {
               some: {
@@ -1787,11 +2004,17 @@ export class LeadsService {
     tx: Prisma.TransactionClient,
     portId: string,
     label: string,
-  ): Promise<{ id: string; code: string; name: string }> {
+  ): Promise<{ id: string; code: string; name: string; countryId: string }> {
     const rows = await tx.$queryRaw<
-      Array<{ id: string; code: string; name: string; is_active: boolean }>
+      Array<{
+        id: string;
+        code: string;
+        name: string;
+        country_id: string;
+        is_active: boolean;
+      }>
     >`
-      SELECT id, code, name, is_active FROM ports WHERE id = ${portId}::uuid FOR SHARE
+      SELECT id, code, name, country_id, is_active FROM ports WHERE id = ${portId}::uuid FOR SHARE
     `;
     const row = rows[0];
     if (!row) {
@@ -1800,7 +2023,12 @@ export class LeadsService {
     if (!row.is_active) {
       throw new UnprocessableEntityException(`${label} ${portId} is inactive`);
     }
-    return { id: row.id, code: row.code, name: row.name };
+    return {
+      id: row.id,
+      code: row.code,
+      name: row.name,
+      countryId: row.country_id,
+    };
   }
 
   private async lockAndValidateActiveIncoterm(

@@ -2,6 +2,7 @@ import { ConflictException } from '@nestjs/common';
 import {
   LeadStatus,
   NotificationDeliveryStatus,
+  Prisma,
   TransportMode,
 } from '@prisma/client';
 import { vi } from 'vitest';
@@ -81,6 +82,7 @@ describe('LeadsService', () => {
         create: vi.fn(),
         update: vi.fn(),
         findFirst: vi.fn().mockResolvedValue(null),
+        findMany: vi.fn().mockResolvedValue([]),
       },
       systemSetting: { findUnique: vi.fn().mockResolvedValue(null) },
       user: { findUnique: vi.fn().mockResolvedValue(null) },
@@ -255,12 +257,20 @@ describe('LeadsService', () => {
       expect.objectContaining({
         where: expect.objectContaining({
           isActive: true,
-          coverages: {
-            some: {
-              isActive: true,
-              OR: [{ countryId }],
+          OR: [
+            { countryId: { in: [countryId] } },
+            {
+              coverages: {
+                some: {
+                  isActive: true,
+                  OR: [
+                    { allCountries: true },
+                    { countryId: { in: [countryId] } },
+                  ],
+                },
+              },
             },
-          },
+          ],
         }),
       }),
     );
@@ -283,6 +293,447 @@ describe('LeadsService', () => {
 
     await expect(service.retryEmailLog(leadId, logId, actorId)).rejects.toThrow(
       ConflictException,
+    );
+  });
+
+  it('matches originCountryId OR destinationCountryId and ignores unrelated legacy countryId', async () => {
+    const indiaId = '77777777-7777-4777-8777-777777777777';
+    const kuwaitId = '88888888-8888-4888-8888-888888888888';
+    const usaLegacyId = countryId;
+
+    txMock.$queryRaw
+      .mockResolvedValueOnce([{ id: usaLegacyId, is_active: true }])
+      .mockResolvedValueOnce([{ id: indiaId, is_active: true }])
+      .mockResolvedValueOnce([{ id: kuwaitId, is_active: true }]);
+
+    const createdLead = {
+      id: leadId,
+      customerName: 'Corridor Co',
+      contactPerson: null,
+      contactEmail: null,
+      contactPhone: null,
+      origin: 'INMAA',
+      destination: 'KWI',
+      mode: TransportMode.SEA,
+      cargoDescription: null,
+      notes: null,
+      countryId: usaLegacyId,
+      stateId: null,
+      cityId: null,
+      status: LeadStatus.NEW,
+    };
+    txMock.lead.create.mockResolvedValueOnce(createdLead);
+    txMock.vendor.findMany.mockResolvedValueOnce([]);
+    txMock.systemSetting.findUnique.mockResolvedValueOnce(null);
+    prismaMock.lead.findUnique.mockResolvedValueOnce(createdLead);
+
+    await service.createLead(
+      {
+        customerName: 'Corridor Co',
+        origin: 'INMAA',
+        destination: 'KWI',
+        mode: TransportMode.SEA,
+        countryId: usaLegacyId,
+        originCountryId: indiaId,
+        destinationCountryId: kuwaitId,
+      },
+      actorId,
+    );
+
+    expect(txMock.vendor.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          isActive: true,
+          OR: [
+            { countryId: { in: [indiaId, kuwaitId] } },
+            {
+              coverages: {
+                some: {
+                  isActive: true,
+                  OR: [
+                    { allCountries: true },
+                    { countryId: { in: [indiaId, kuwaitId] } },
+                  ],
+                },
+              },
+            },
+          ],
+        }),
+      }),
+    );
+  });
+
+  it('sends emails only to selectedVendorIds, deduplicates duplicate IDs, and sends none when empty', async () => {
+    const v1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const v2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
+    // 1) Partial selection with duplicate vendor ID -> only v1 emailed once
+    txMock.$queryRaw.mockResolvedValueOnce([{ id: countryId, is_active: true }]);
+    const createdLead = {
+      id: leadId,
+      customerName: 'Select Co',
+      contactPerson: null,
+      contactEmail: null,
+      contactPhone: null,
+      origin: 'IN',
+      destination: 'KW',
+      mode: TransportMode.AIR,
+      cargoDescription: null,
+      notes: null,
+      countryId,
+      stateId: null,
+      cityId: null,
+      status: LeadStatus.NEW,
+    };
+    txMock.lead.create.mockResolvedValueOnce(createdLead);
+    txMock.vendor.findMany.mockResolvedValueOnce([
+      {
+        id: v1,
+        code: 'V1',
+        name: 'Vendor One',
+        email: 'v1@test.com',
+        emails: [{ email: 'v1@test.com', isPrimary: true }],
+      },
+      {
+        id: v2,
+        code: 'V2',
+        name: 'Vendor Two',
+        email: 'v2@test.com',
+        emails: [{ email: 'v2@test.com', isPrimary: true }],
+      },
+    ]);
+    txMock.notificationTemplate.findFirst.mockResolvedValueOnce({
+      id: templateId,
+      eventType: LEAD_AGENT_NOTIFICATION_EVENT,
+      subjectTemplate: 'New Lead: {{customerName}}',
+      bodyTemplate: 'From {{origin}} to {{destination}} ({{mode}})',
+    });
+    txMock.leadEmailLog.create.mockResolvedValueOnce({ id: logId });
+    txMock.$queryRaw.mockResolvedValueOnce([{ id: leadId, status: LeadStatus.NEW }]);
+    prismaMock.lead.findUnique.mockResolvedValueOnce(createdLead);
+
+    await service.createLead(
+      {
+        customerName: 'Select Co',
+        origin: 'IN',
+        destination: 'KW',
+        mode: TransportMode.AIR,
+        countryId,
+        selectedVendorIds: [v1, v1],
+      },
+      actorId,
+    );
+
+    expect(emailProviderMock.sendEmail).toHaveBeenCalledTimes(1);
+    expect(emailProviderMock.sendEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ to: 'v1@test.com' }),
+    );
+
+    // 2) Empty selectedVendorIds: [] -> 0 emails sent, no fallback alert
+    vi.clearAllMocks();
+    txMock.$queryRaw.mockResolvedValueOnce([{ id: countryId, is_active: true }]);
+    txMock.lead.create.mockResolvedValueOnce(createdLead);
+    txMock.vendor.findMany.mockResolvedValueOnce([
+      {
+        id: v1,
+        code: 'V1',
+        name: 'Vendor One',
+        email: 'v1@test.com',
+        emails: [{ email: 'v1@test.com', isPrimary: true }],
+      },
+    ]);
+    prismaMock.lead.findUnique.mockResolvedValueOnce(createdLead);
+
+    await service.createLead(
+      {
+        customerName: 'Select Co',
+        origin: 'IN',
+        destination: 'KW',
+        mode: TransportMode.AIR,
+        countryId,
+        selectedVendorIds: [],
+      },
+      actorId,
+    );
+
+    expect(emailProviderMock.sendEmail).not.toHaveBeenCalled();
+    expect(txMock.systemSetting.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('persists computed package CBM and synchronizes Lead total weight from package weights', async () => {
+    txMock.$queryRaw.mockResolvedValueOnce([{ id: countryId, is_active: true }]);
+    const createdLead = {
+      id: leadId,
+      customerName: 'Pkg Co',
+      contactPerson: null,
+      contactEmail: null,
+      contactPhone: null,
+      origin: 'IN',
+      destination: 'KW',
+      mode: TransportMode.SEA,
+      cargoDescription: null,
+      notes: null,
+      countryId,
+      stateId: null,
+      cityId: null,
+      status: LeadStatus.NEW,
+    };
+    txMock.lead.create.mockResolvedValueOnce(createdLead);
+    txMock.vendor.findMany.mockResolvedValueOnce([]);
+    txMock.systemSetting.findUnique.mockResolvedValueOnce(null);
+    prismaMock.lead.findUnique.mockResolvedValueOnce(createdLead);
+
+    await service.createLead(
+      {
+        customerName: 'Pkg Co',
+        origin: 'IN',
+        destination: 'KW',
+        mode: TransportMode.SEA,
+        countryId,
+        packageCount: 2,
+        packageDimensions: [
+          {
+            packageNo: 1,
+            label: 'Box 1',
+            length: 100,
+            width: 50,
+            height: 40,
+            unit: 'cm',
+            weight: 12.5,
+          },
+          {
+            packageNo: 2,
+            label: 'Box 2',
+            length: 1,
+            width: 1,
+            height: 0.5,
+            unit: 'm',
+            weight: 7.5,
+          },
+        ],
+      },
+      actorId,
+    );
+
+    expect(txMock.lead.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          weight: new Prisma.Decimal(20),
+          packageDimensions: [
+            expect.objectContaining({ packageNo: 1, cbm: 0.2 }),
+            expect.objectContaining({ packageNo: 2, cbm: 0.5 }),
+          ],
+          operationsDetails: expect.objectContaining({
+            totalCbm: 0.7,
+          }),
+        }),
+      }),
+    );
+  });
+
+  it('ignores manually submitted unrelated vendorId in selectedVendorIds and never emails it', async () => {
+    const matchedVendorId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const unrelatedVendorId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
+    txMock.$queryRaw.mockResolvedValueOnce([{ id: countryId, is_active: true }]);
+    const createdLead = {
+      id: leadId,
+      customerName: 'Unrelated Guard Co',
+      contactPerson: null,
+      contactEmail: null,
+      contactPhone: null,
+      origin: 'IN',
+      destination: 'KW',
+      mode: TransportMode.AIR,
+      cargoDescription: null,
+      notes: null,
+      countryId,
+      stateId: null,
+      cityId: null,
+      status: LeadStatus.NEW,
+    };
+    txMock.lead.create.mockResolvedValueOnce(createdLead);
+    txMock.vendor.findMany.mockResolvedValueOnce([
+      {
+        id: matchedVendorId,
+        code: 'V1',
+        name: 'Matched Vendor',
+        email: 'matched@test.com',
+        emails: [{ email: 'matched@test.com', isPrimary: true }],
+      },
+    ]);
+    prismaMock.lead.findUnique.mockResolvedValueOnce(createdLead);
+
+    await service.createLead(
+      {
+        customerName: 'Unrelated Guard Co',
+        origin: 'IN',
+        destination: 'KW',
+        mode: TransportMode.AIR,
+        countryId,
+        selectedVendorIds: [unrelatedVendorId],
+      },
+      actorId,
+    );
+
+    expect(emailProviderMock.sendEmail).not.toHaveBeenCalled();
+    expect(txMock.leadEmailLog.create).not.toHaveBeenCalled();
+  });
+
+  it('does not resend already-notified vendor emails on repeated updateLead saves', async () => {
+    const v1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const now = new Date('2027-01-01T00:00:00.000Z');
+    const lockedRow = {
+      id: leadId,
+      customer_name: 'Repeat Co',
+      contact_person: null,
+      contact_email: null,
+      contact_phone: null,
+      origin: 'IN',
+      destination: 'KW',
+      origin_port_id: null,
+      destination_port_id: null,
+      mode: TransportMode.SEA,
+      incoterm_id: null,
+      cargo_description: null,
+      commodity_description: null,
+      weight: null,
+      package_count: null,
+      package_dimensions: null,
+      operations_details: null,
+      notes: 'Old note',
+      country_id: countryId,
+      state_id: null,
+      city_id: null,
+      status: LeadStatus.NOTIFIED,
+      assigned_to_id: null,
+      sales_person_id: null,
+      sales_person_name: null,
+      updated_at: now,
+    };
+
+    txMock.lead.findUnique.mockResolvedValueOnce({
+      id: leadId,
+      countryId,
+      stateId: null,
+      cityId: null,
+      originPortId: null,
+      destinationPortId: null,
+      assignedToId: null,
+      status: LeadStatus.NOTIFIED,
+      updatedAt: now,
+    });
+    txMock.$queryRaw
+      .mockResolvedValueOnce([{ id: countryId, is_active: true }])
+      .mockResolvedValueOnce([lockedRow]);
+    const updatedLead = {
+      id: leadId,
+      customerName: 'Repeat Co',
+      origin: 'IN',
+      destination: 'KW',
+      mode: TransportMode.SEA,
+      countryId,
+      stateId: null,
+      cityId: null,
+      status: LeadStatus.NOTIFIED,
+      notes: 'Updated note',
+    };
+    txMock.lead.update.mockResolvedValueOnce(updatedLead);
+    txMock.vendor.findMany.mockResolvedValueOnce([
+      {
+        id: v1,
+        code: 'V1',
+        name: 'Vendor One',
+        email: 'v1@test.com',
+        emails: [{ email: 'v1@test.com', isPrimary: true }],
+      },
+    ]);
+    txMock.leadEmailLog.findMany.mockResolvedValueOnce([
+      { vendorId: v1, recipientEmail: 'v1@test.com' },
+    ]);
+    txMock.notificationTemplate.findFirst.mockResolvedValueOnce({
+      id: templateId,
+      eventType: LEAD_AGENT_NOTIFICATION_EVENT,
+      subjectTemplate: 'Lead {{customerName}}',
+      bodyTemplate: 'From {{origin}} to {{destination}}',
+    });
+
+    await service.updateLead(
+      leadId,
+      { notes: 'Updated note', selectedVendorIds: [v1] },
+      actorId,
+    );
+
+    expect(emailProviderMock.sendEmail).not.toHaveBeenCalled();
+    expect(txMock.leadEmailLog.create).not.toHaveBeenCalled();
+  });
+
+  it('getMatchingAgents resolves Origin OR Destination Country and falls back to legacy countryId only when neither is set', async () => {
+    const indiaId = '77777777-7777-4777-8777-777777777777';
+    const kuwaitId = '88888888-8888-4888-8888-888888888888';
+
+    // 1) Port-resolved Origin/Destination countries override legacy countryId
+    prismaMock.lead.findUnique.mockResolvedValueOnce({
+      id: leadId,
+      countryId,
+      originPort: { countryId: indiaId },
+      destinationPort: { countryId: kuwaitId },
+      operationsDetails: null,
+    });
+    prismaMock.vendor.findMany.mockResolvedValueOnce([]);
+
+    await service.getMatchingAgents(leadId);
+    expect(prismaMock.vendor.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          OR: [
+            { countryId: { in: [indiaId, kuwaitId] } },
+            {
+              coverages: {
+                some: {
+                  isActive: true,
+                  OR: [
+                    { allCountries: true },
+                    { countryId: { in: [indiaId, kuwaitId] } },
+                  ],
+                },
+              },
+            },
+          ],
+        }),
+      }),
+    );
+
+    // 2) Neither Origin nor Destination country set -> falls back to legacy countryId
+    prismaMock.lead.findUnique.mockResolvedValueOnce({
+      id: leadId,
+      countryId,
+      originPort: null,
+      destinationPort: null,
+      operationsDetails: null,
+    });
+    prismaMock.vendor.findMany.mockResolvedValueOnce([]);
+
+    await service.getMatchingAgents(leadId);
+    expect(prismaMock.vendor.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          OR: [
+            { countryId: { in: [countryId] } },
+            {
+              coverages: {
+                some: {
+                  isActive: true,
+                  OR: [
+                    { allCountries: true },
+                    { countryId: { in: [countryId] } },
+                  ],
+                },
+              },
+            },
+          ],
+        }),
+      }),
     );
   });
 });

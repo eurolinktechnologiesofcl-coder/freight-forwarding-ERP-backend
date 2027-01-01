@@ -54,4 +54,10 @@ export class PackageDimensionItemDto {
   @IsNumber()
   @Min(0)
   weight?: number | null;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  cbm?: number | null;
 }

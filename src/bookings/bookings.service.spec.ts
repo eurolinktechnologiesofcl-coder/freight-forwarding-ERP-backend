@@ -870,4 +870,73 @@ describe('BookingsService (unit)', () => {
       ).not.toHaveBeenCalled();
     });
   });
+
+  describe('generateBookingPdf', () => {
+    it('renders persisted and fallback package CBM and Total CBM in Booking PDF', async () => {
+      const bookingFindUnique = vi.fn().mockResolvedValue({
+        id: bookingId,
+        bookingNo: 'BKG-0001',
+        bookingDate: new Date('2027-01-01T00:00:00.000Z'),
+        createdAt: new Date('2027-01-01T00:00:00.000Z'),
+        status: 'CONFIRMED',
+        mode: 'SEA',
+        customer: { name: 'Apex Co', code: 'CUS-0001' },
+        originPort: { code: 'INMAA', name: 'Chennai' },
+        destinationPort: { code: 'KWKWI', name: 'Kuwait' },
+        incoterm: { code: 'FOB', name: 'Free on Board' },
+        quotationVersion: {
+          quotation: {
+            quotationNo: 'QTN-2027-0001',
+            enquiry: {
+              cargoDescription: 'Machinery',
+              commodityDescription: 'Parts',
+              weight: new Prisma.Decimal('20.000'),
+              packageCount: 2,
+              packageDimensions: [
+                {
+                  packageNo: 1,
+                  length: 100,
+                  width: 50,
+                  height: 40,
+                  unit: 'cm',
+                  weight: 12.5,
+                  cbm: 0.2,
+                },
+                {
+                  packageNo: 2,
+                  length: 100,
+                  width: 100,
+                  height: 50,
+                  unit: 'cm',
+                  weight: 7.5,
+                },
+              ],
+              lead: {
+                notes: 'Handle with care',
+                operationsDetails: { loadType: 'LCL' },
+              },
+            },
+          },
+        },
+        job: {
+          id: 'job-1',
+          jobNo: 'SEA-01-2027-00001',
+          status: 'CREATED',
+          directDetails: null,
+        },
+      });
+      const prismaMock = {
+        booking: { findUnique: bookingFindUnique },
+        jobBudgetLine: { findMany: vi.fn().mockResolvedValue([]) },
+      } as never;
+      const svc = new BookingsService(prismaMock);
+      const pdf = await svc.generateBookingPdf(bookingId);
+      const pdfText = pdf.buffer.toString('latin1');
+
+      expect(pdf.filename).toBe('SEA-01-2027-00001.pdf');
+      expect(pdfText).toContain('0.2000 CBM');
+      expect(pdfText).toContain('Total CBM:');
+      expect(pdfText).toContain('0.7000 CBM');
+    });
+  });
 });

@@ -140,6 +140,16 @@ export class CreateLeadDto {
   countryId!: string;
 
   @IsOptional()
+  @ValidateIf((_: unknown, value: unknown) => value !== null && value !== '')
+  @IsUUID()
+  originCountryId?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_: unknown, value: unknown) => value !== null && value !== '')
+  @IsUUID()
+  destinationCountryId?: string | null;
+
+  @IsOptional()
   @IsUUID()
   stateId?: string | null;
 
