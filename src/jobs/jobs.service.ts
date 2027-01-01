@@ -1519,6 +1519,7 @@ export class JobsService {
   }
 
   async createDirectJob(dto: CreateDirectJobDto, actorId: string) {
+    this.validateDirectJobPayload(dto);
     return this.prisma.$transaction(async (tx) => {
       const customer = await tx.customer.findUnique({
         where: { id: dto.customerId },
@@ -1555,12 +1556,14 @@ export class JobsService {
           where: { isBase: true, isActive: true },
           select: { id: true },
         });
+        const asOf = new Date();
         const latestRate = baseCurrency
           ? await tx.exchangeRate.findFirst({
               where: {
                 fromCurrencyId: currency.id,
                 toCurrencyId: baseCurrency.id,
-                isActive: true,
+                effectiveFrom: { lte: asOf },
+                OR: [{ effectiveTo: null }, { effectiveTo: { gt: asOf } }],
               },
               orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
               select: { rate: true },
@@ -1568,7 +1571,7 @@ export class JobsService {
           : null;
         if (!latestRate) {
           throw new UnprocessableEntityException(
-            `No active FX rate found for ${currency.code}; please enter an FX rate.`,
+            `No effective FX rate found for ${currency.code}; please enter an FX rate.`,
           );
         }
         fxRate = new Prisma.Decimal(latestRate.rate);
@@ -1626,6 +1629,117 @@ export class JobsService {
 
       return created;
     });
+  }
+
+  private validateDirectJobPayload(dto: CreateDirectJobDto): void {
+    const normalizedJobType = dto.jobType?.trim().toUpperCase();
+    const allowedJobTypes = new Set([
+      'FEDEX_COURIER',
+      'CUSTOMS_CLEARANCE',
+      'ROAD_TRUCKING',
+    ]);
+    if (!normalizedJobType || !allowedJobTypes.has(normalizedJobType)) {
+      throw new BadRequestException(
+        'jobType must be one of FEDEX_COURIER, CUSTOMS_CLEARANCE, ROAD_TRUCKING',
+      );
+    }
+
+    if (normalizedJobType === 'FEDEX_COURIER' && dto.mode !== 'AIR') {
+      throw new BadRequestException(
+        'FEDEX_COURIER direct jobs must use AIR transport mode',
+      );
+    }
+    if (normalizedJobType === 'ROAD_TRUCKING' && dto.mode !== 'ROAD') {
+      throw new BadRequestException(
+        'ROAD_TRUCKING direct jobs must use ROAD transport mode',
+      );
+    }
+
+    if (dto.directDetails === undefined || dto.directDetails === null) {
+      return;
+    }
+    if (typeof dto.directDetails !== 'object' || Array.isArray(dto.directDetails)) {
+      throw new BadRequestException('directDetails must be a JSON object');
+    }
+
+    const commonKeys = new Set([
+      'localContactName',
+      'localContactPhone',
+      'localContactEmail',
+      'remarks',
+    ]);
+    const modeSpecificKeys: Record<string, Set<string>> = {
+      FEDEX_COURIER: new Set([
+        'awbNumber',
+        'pieces',
+        'actualWeight',
+        'chargeableWeight',
+        'dimensions',
+        'freightTerm',
+      ]),
+      CUSTOMS_CLEARANCE: new Set([
+        'billOfEntryNo',
+        'blAwbNo',
+        'commodity',
+        'packages',
+        'weight',
+        'deliveryAddress',
+      ]),
+      ROAD_TRUCKING: new Set([
+        'loadType',
+        'vehicleNo',
+        'driverName',
+        'driverPhone',
+        'weight',
+        'pickupDate',
+        'deliveryDate',
+        'cargoDescription',
+      ]),
+    };
+
+    const allowedForType = modeSpecificKeys[normalizedJobType];
+    for (const [key, val] of Object.entries(dto.directDetails)) {
+      if (!commonKeys.has(key) && !allowedForType.has(key)) {
+        throw new BadRequestException(
+          `Field "${key}" is not supported for ${normalizedJobType} direct jobs`,
+        );
+      }
+      if (val === undefined || val === null || val === '') continue;
+      if (typeof val !== 'string' && typeof val !== 'number') {
+        throw new BadRequestException(
+          `directDetails.${key} must be a string or number`,
+        );
+      }
+    }
+
+    const localEmail = dto.directDetails.localContactEmail;
+    if (typeof localEmail === 'string' && localEmail.trim() !== '') {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(localEmail.trim())) {
+        throw new BadRequestException(
+          'directDetails.localContactEmail must be a valid email address',
+        );
+      }
+    }
+
+    if (normalizedJobType === 'FEDEX_COURIER') {
+      const term = dto.directDetails.freightTerm;
+      if (term !== undefined && term !== null && term !== '') {
+        if (term !== 'PREPAID' && term !== 'COLLECT') {
+          throw new BadRequestException(
+            'FEDEX_COURIER directDetails.freightTerm must be PREPAID or COLLECT',
+          );
+        }
+      }
+    } else if (normalizedJobType === 'ROAD_TRUCKING') {
+      const loadType = dto.directDetails.loadType;
+      if (loadType !== undefined && loadType !== null && loadType !== '') {
+        if (loadType !== 'FTL' && loadType !== 'LTL') {
+          throw new BadRequestException(
+            'ROAD_TRUCKING directDetails.loadType must be FTL or LTL',
+          );
+        }
+      }
+    }
   }
 
   private buildJobPdfInput(

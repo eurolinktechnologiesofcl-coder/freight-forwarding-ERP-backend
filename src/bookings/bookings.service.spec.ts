@@ -115,7 +115,7 @@ describe('BookingsService (unit)', () => {
     };
   }
 
-  it('converts an APPROVED quotation without requiring WON and records AuditLog', async () => {
+  it('converts a WON quotation with an approved, locked version and records AuditLog', async () => {
     const { service, tx } = makeService([
       [
         {
@@ -124,7 +124,7 @@ describe('BookingsService (unit)', () => {
           enquiry_id: enquiryId,
           customer_id: customerId,
           approved_version_id: versionId,
-          status: QuotationStatus.APPROVED,
+          status: QuotationStatus.WON,
         },
       ],
       [
@@ -186,9 +186,14 @@ describe('BookingsService (unit)', () => {
     ).rejects.toThrow(NotFoundException);
   });
 
-  it.each([QuotationStatus.LOST, QuotationStatus.EXPIRED])(
-    'rejects %s quotation',
-    async (status) => {
+  it.each([
+    QuotationStatus.DRAFT,
+    QuotationStatus.PENDING_APPROVAL,
+    QuotationStatus.APPROVED,
+    QuotationStatus.SENT,
+    QuotationStatus.LOST,
+    QuotationStatus.EXPIRED,
+  ])('rejects creating booking from %s quotation', async (status) => {
       const { service } = makeService([
         [
           {
@@ -217,7 +222,7 @@ describe('BookingsService (unit)', () => {
           enquiry_id: enquiryId,
           customer_id: customerId,
           approved_version_id: null,
-          status: QuotationStatus.DRAFT,
+          status: QuotationStatus.WON,
         },
       ],
     ]);
@@ -236,7 +241,7 @@ describe('BookingsService (unit)', () => {
           enquiry_id: enquiryId,
           customer_id: customerId,
           approved_version_id: versionId,
-          status: QuotationStatus.APPROVED,
+          status: QuotationStatus.WON,
         },
       ],
       [
@@ -264,7 +269,7 @@ describe('BookingsService (unit)', () => {
           enquiry_id: enquiryId,
           customer_id: customerId,
           approved_version_id: versionId,
-          status: QuotationStatus.APPROVED,
+          status: QuotationStatus.WON,
         },
       ],
       [
@@ -300,7 +305,7 @@ describe('BookingsService (unit)', () => {
           enquiry_id: enquiryId,
           customer_id: customerId,
           approved_version_id: versionId,
-          status: QuotationStatus.APPROVED,
+          status: QuotationStatus.WON,
         },
       ],
       [
@@ -347,7 +352,7 @@ describe('BookingsService (unit)', () => {
           enquiry_id: enquiryId,
           customer_id: null,
           approved_version_id: versionId,
-          status: QuotationStatus.APPROVED,
+          status: QuotationStatus.WON,
         },
       ],
       [
@@ -376,7 +381,7 @@ describe('BookingsService (unit)', () => {
           enquiry_id: enquiryId,
           customer_id: customerId,
           approved_version_id: versionId,
-          status: QuotationStatus.APPROVED,
+          status: QuotationStatus.WON,
         },
       ],
       [
@@ -453,7 +458,7 @@ describe('BookingsService (unit)', () => {
           enquiry_id: enquiryId,
           customer_id: customerId,
           approved_version_id: versionId,
-          status: QuotationStatus.APPROVED,
+          status: QuotationStatus.WON,
         },
       ],
       [{ quotation_version_id: versionId }],
@@ -527,7 +532,7 @@ describe('BookingsService (unit)', () => {
             enquiry_id: enquiryId,
             customer_id: customerId,
             approved_version_id: versionId,
-            status: QuotationStatus.APPROVED,
+            status: QuotationStatus.WON,
           },
         ],
         [{ quotation_version_id: versionId }],
@@ -575,7 +580,7 @@ describe('BookingsService (unit)', () => {
           enquiry_id: enquiryId,
           customer_id: customerId,
           approved_version_id: versionId,
-          status: QuotationStatus.APPROVED,
+          status: QuotationStatus.WON,
         },
       ],
       [{ quotation_version_id: versionId }],
@@ -623,7 +628,7 @@ describe('BookingsService (unit)', () => {
           enquiry_id: enquiryId,
           customer_id: customerId,
           approved_version_id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
-          status: QuotationStatus.APPROVED,
+          status: QuotationStatus.WON,
         },
       ],
       [{ quotation_version_id: versionId }],
@@ -669,7 +674,7 @@ describe('BookingsService (unit)', () => {
           enquiry_id: enquiryId,
           customer_id: customerId,
           approved_version_id: versionId,
-          status: QuotationStatus.APPROVED,
+          status: QuotationStatus.WON,
         },
       ],
       [{ quotation_version_id: versionId }],
@@ -723,7 +728,7 @@ describe('BookingsService (unit)', () => {
             enquiry_id: enquiryId,
             customer_id: customerId,
             approved_version_id: versionId,
-            status: QuotationStatus.APPROVED,
+            status: QuotationStatus.WON,
             courier_charges: overrides?.courierCharges ?? null,
           },
         ],
@@ -927,7 +932,17 @@ describe('BookingsService (unit)', () => {
       });
       const prismaMock = {
         booking: { findUnique: bookingFindUnique },
-        jobBudgetLine: { findMany: vi.fn().mockResolvedValue([]) },
+        jobBudgetLine: {
+          findMany: vi.fn().mockResolvedValue([
+            {
+              quantity: '1',
+              budgetCost: '450.00',
+              chargeCode: { code: 'FRT', name: 'Ocean Freight' },
+              vendor: { name: 'Overseas Agent Partner' },
+              currency: { code: 'USD' },
+            },
+          ]),
+        },
       } as never;
       const svc = new BookingsService(prismaMock);
       const pdf = await svc.generateBookingPdf(bookingId);
@@ -937,6 +952,158 @@ describe('BookingsService (unit)', () => {
       expect(pdfText).toContain('0.2000 CBM');
       expect(pdfText).toContain('Total CBM:');
       expect(pdfText).toContain('0.7000 CBM');
+      expect(pdfText).toContain('APEX GLOBAL LOGISTICS');
+      expect(pdfText).toContain('Office #5, Floor 5, Arbeed Gallery');
+      expect(pdfText).toContain('Habib Munawer Street');
+      expect(pdfText).toContain('Farwaniya - Kuwait');
+      expect(pdfText).toContain('+965 55404634');
+      expect(pdfText).toContain('info.kw@apexfls.com');
+      expect(pdfText).toContain('450.00');
+      expect(pdfText).not.toContain('Budget Revenue');
+      expect(pdfText).not.toContain('Selling Rate');
+      expect(pdfText).not.toContain('Profit');
+      expect(pdfText).not.toContain('Margin');
+    });
+
+    it.each([
+      QuotationStatus.DRAFT,
+      QuotationStatus.PENDING_APPROVAL,
+      QuotationStatus.APPROVED,
+      QuotationStatus.SENT,
+      QuotationStatus.LOST,
+      QuotationStatus.EXPIRED,
+    ])('rejects confirming booking when quotation status is %s', async (status) => {
+      const { service } = makeService([
+        [{ id: bookingId, quotation_id: quotationId }],
+        [
+          {
+            id: quotationId,
+            quotation_no: 'QTN-0001',
+            enquiry_id: enquiryId,
+            customer_id: customerId,
+            approved_version_id: versionId,
+            status,
+          },
+        ],
+        [{ quotation_version_id: versionId }],
+        [
+          {
+            id: versionId,
+            quotation_id: quotationId,
+            version_no: 1,
+            costing_version_id: null,
+            currency_id: currencyId,
+            exchange_rate_snapshot: new Prisma.Decimal('1'),
+            status: QuotationVersionStatus.APPROVED,
+            is_locked: true,
+          },
+        ],
+        [
+          {
+            id: bookingId,
+            booking_no: 'BKG-000001',
+            quotation_version_id: versionId,
+            customer_id: customerId,
+            branch_id: null,
+            mode: TransportMode.SEA,
+            origin_port_id: null,
+            destination_port_id: null,
+            incoterm_id: null,
+            status: BookingStatus.PENDING_CONFIRMATION,
+          },
+        ],
+        [],
+      ]);
+
+      await expect(
+        service.confirmBooking(bookingId, actorId),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('records actual FINALIZED budgetStatus in JOB_CREATED_FROM_BOOKING audit log', async () => {
+      const testBranchId = 'branch-1';
+      const testOriginPortId = 'origin-port-1';
+      const testDestinationPortId = 'dest-port-1';
+      const { service, tx } = makeService([
+        [{ id: bookingId, quotation_id: quotationId }],
+        [
+          {
+            id: quotationId,
+            quotation_no: 'QTN-0001',
+            enquiry_id: enquiryId,
+            customer_id: customerId,
+            approved_version_id: versionId,
+            status: QuotationStatus.WON,
+            courier_charges: null,
+          },
+        ],
+        [{ quotation_version_id: versionId }],
+        [
+          {
+            id: versionId,
+            quotation_id: quotationId,
+            version_no: 1,
+            costing_version_id: null,
+            currency_id: currencyId,
+            exchange_rate_snapshot: new Prisma.Decimal('1'),
+            total_amount: new Prisma.Decimal('1500.00'),
+            status: QuotationVersionStatus.APPROVED,
+            is_locked: true,
+          },
+        ],
+        [
+          {
+            id: bookingId,
+            booking_no: 'BKG-000001',
+            quotation_version_id: versionId,
+            customer_id: customerId,
+            branch_id: testBranchId,
+            mode: TransportMode.SEA,
+            origin_port_id: testOriginPortId,
+            destination_port_id: testDestinationPortId,
+            incoterm_id: null,
+            status: BookingStatus.PENDING_CONFIRMATION,
+          },
+        ],
+        [],
+        [{ id: customerId, is_active: true }],
+        [{ id: currencyId, is_active: true }],
+        [{ id: testBranchId, is_active: true }],
+        [{ id: testOriginPortId, is_active: true }],
+        [{ id: testDestinationPortId, is_active: true }],
+        [{ seq: 42n }],
+      ]);
+
+      const txAny = tx as Record<string, unknown>;
+      txAny.quotationLine = {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            id: 'qline-1',
+            chargeCodeId: 'cc-1',
+            lineTotal: new Prisma.Decimal('1500.00'),
+          },
+        ]),
+      };
+      txAny.jobBudgetLine = { createMany: vi.fn() };
+      tx.job.create.mockResolvedValue({
+        id: 'job-finalized-1',
+        jobNo: 'SEA-01-2027-00042',
+        bookingId,
+        customerId,
+        currencyId,
+        budgetStatus: JobBudgetStatus.FINALIZED,
+        creditCheckStatus: JobCreditCheckStatus.PENDING,
+        operationalStatus: JobOperationalStatus.CREATED,
+      });
+
+      await service.confirmBooking(bookingId, actorId);
+
+      const jobAuditCall = tx.auditLog.create.mock.calls.find(
+        (call) => call[0]?.data?.action === 'JOB_CREATED_FROM_BOOKING',
+      );
+      expect(jobAuditCall).toBeDefined();
+      const desc = JSON.parse(jobAuditCall![0].data.description);
+      expect(desc.budgetStatus).toBe(JobBudgetStatus.FINALIZED);
     });
   });
 });

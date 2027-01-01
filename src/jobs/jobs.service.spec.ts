@@ -14,7 +14,10 @@ import {
   JobBudgetStatus,
   JobCreditCheckStatus,
 } from '@prisma/client';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
 import { describe, expect, it, vi } from 'vitest';
+import { CreateDirectJobDto } from './dto/create-direct-job.dto.js';
 import { JobsService } from './jobs.service.js';
 
 function createApprovalsServiceMock() {
@@ -1800,6 +1803,326 @@ describe('JobsService', () => {
           },
         },
       });
+    });
+  });
+
+  describe('createDirectJob (FX lookup and validation)', () => {
+    function setupDirectJobMocks(opts?: {
+      isBase?: boolean;
+      currencyCode?: string;
+      exchangeRate?: string | null;
+    }) {
+      const isBase = opts?.isBase ?? true;
+      const currencyCode = opts?.currencyCode ?? (isBase ? 'KWD' : 'USD');
+      const tx = {
+        customer: {
+          findUnique: vi
+            .fn()
+            .mockResolvedValue({ id: 'cust-1', isActive: true }),
+        },
+        currency: {
+          findUnique: vi.fn().mockResolvedValue({
+            id: isBase ? 'curr-kwd' : 'curr-usd',
+            code: currencyCode,
+            isBase,
+            isActive: true,
+          }),
+          findFirst: vi.fn().mockResolvedValue({ id: 'curr-kwd' }),
+        },
+        exchangeRate: {
+          findFirst: vi
+            .fn()
+            .mockResolvedValue(
+              opts?.exchangeRate ? { rate: opts.exchangeRate } : null,
+            ),
+        },
+        $queryRaw: vi.fn().mockResolvedValue([{ seq: 7n }]),
+        job: {
+          create: vi.fn().mockImplementation(async ({ data }) => ({
+            id: 'job-direct-1',
+            ...data,
+          })),
+        },
+        auditLog: {
+          create: vi.fn().mockResolvedValue({ id: 'audit-1' }),
+        },
+      };
+      const prismaMock = {
+        $transaction: vi.fn((cb: (t: typeof tx) => Promise<unknown>) => cb(tx)),
+      };
+      return {
+        tx,
+        service: new JobsService(
+          prismaMock as never,
+          createApprovalsServiceMock() as never,
+        ),
+      };
+    }
+
+    it('uses FX rate 1 for base currency direct jobs', async () => {
+      const { tx, service } = setupDirectJobMocks({ isBase: true });
+      const created = await service.createDirectJob(
+        {
+          jobType: 'CUSTOMS_CLEARANCE',
+          customerId: 'cust-1',
+          mode: 'SEA',
+          currencyId: 'curr-kwd',
+          originText: 'Shuwaikh Port',
+          destinationText: 'Kuwait City',
+          directDetails: { billOfEntryNo: 'BOE-100' },
+        },
+        'actor-1',
+      );
+
+      expect(created.exchangeRateSnapshot.toString()).toBe('1');
+      expect(tx.exchangeRate.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('uses manually supplied exchangeRateSnapshot for foreign currency direct jobs', async () => {
+      const { tx, service } = setupDirectJobMocks({
+        isBase: false,
+        currencyCode: 'USD',
+      });
+      const created = await service.createDirectJob(
+        {
+          jobType: 'FEDEX_COURIER',
+          customerId: 'cust-1',
+          mode: 'AIR',
+          currencyId: 'curr-usd',
+          exchangeRateSnapshot: 0.3075,
+          originText: 'Dubai',
+          destinationText: 'Kuwait',
+          directDetails: { awbNumber: 'FDX-999', freightTerm: 'PREPAID' },
+        },
+        'actor-1',
+      );
+
+      expect(created.exchangeRateSnapshot.toString()).toBe('0.3075');
+      expect(tx.exchangeRate.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('queries ExchangeRate using effectiveFrom/effectiveTo (without isActive) and picks latest effective rate', async () => {
+      const { tx, service } = setupDirectJobMocks({
+        isBase: false,
+        currencyCode: 'USD',
+        exchangeRate: '0.308000',
+      });
+      const created = await service.createDirectJob(
+        {
+          jobType: 'ROAD_TRUCKING',
+          customerId: 'cust-1',
+          mode: 'ROAD',
+          currencyId: 'curr-usd',
+          originText: 'Riyadh',
+          destinationText: 'Kuwait',
+          directDetails: { loadType: 'FTL', vehicleNo: 'KWT-1234' },
+        },
+        'actor-1',
+      );
+
+      expect(created.exchangeRateSnapshot.toString()).toBe('0.308');
+      expect(tx.exchangeRate.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            fromCurrencyId: 'curr-usd',
+            toCurrencyId: 'curr-kwd',
+            effectiveFrom: { lte: expect.any(Date) },
+            OR: [{ effectiveTo: null }, { effectiveTo: { gt: expect.any(Date) } }],
+          }),
+          orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
+        }),
+      );
+      const whereArg = tx.exchangeRate.findFirst.mock.calls[0][0].where;
+      expect(whereArg).not.toHaveProperty('isActive');
+    });
+
+    it('throws clear UnprocessableEntityException when no effective FX rate exists for foreign currency', async () => {
+      const { service } = setupDirectJobMocks({
+        isBase: false,
+        currencyCode: 'USD',
+        exchangeRate: null,
+      });
+
+      await expect(
+        service.createDirectJob(
+          {
+            jobType: 'CUSTOMS_CLEARANCE',
+            customerId: 'cust-1',
+            mode: 'SEA',
+            currencyId: 'curr-usd',
+            originText: 'Port A',
+            destinationText: 'Port B',
+          },
+          'actor-1',
+        ),
+      ).rejects.toThrow(
+        'No effective FX rate found for USD; please enter an FX rate.',
+      );
+    });
+
+    it('rejects unsupported jobType and invalid conditional directDetails at DTO and service level', async () => {
+      const invalidDto = plainToInstance(CreateDirectJobDto, {
+        jobType: 'INVALID_TYPE',
+        customerId: '11111111-1111-4111-8111-111111111111',
+        mode: 'SEA',
+        currencyId: '22222222-2222-4222-8222-222222222222',
+        originText: 'Origin',
+        destinationText: 'Destination',
+      });
+      const dtoErrors = validateSync(invalidDto);
+      expect(dtoErrors.some((e) => e.property === 'jobType')).toBe(true);
+
+      const { service } = setupDirectJobMocks({ isBase: true });
+      await expect(
+        service.createDirectJob(
+          {
+            jobType: 'FEDEX_COURIER',
+            customerId: 'cust-1',
+            mode: 'SEA',
+            currencyId: 'curr-kwd',
+            originText: 'A',
+            destinationText: 'B',
+          },
+          'actor-1',
+        ),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        service.createDirectJob(
+          {
+            jobType: 'FEDEX_COURIER',
+            customerId: 'cust-1',
+            mode: 'AIR',
+            currencyId: 'curr-kwd',
+            originText: 'A',
+            destinationText: 'B',
+            directDetails: { freightTerm: 'INVALID_TERM' },
+          },
+          'actor-1',
+        ),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        service.createDirectJob(
+          {
+            jobType: 'ROAD_TRUCKING',
+            customerId: 'cust-1',
+            mode: 'ROAD',
+            currencyId: 'curr-kwd',
+            originText: 'A',
+            destinationText: 'B',
+            directDetails: { awbNumber: 'NOT-FOR-ROAD' },
+          },
+          'actor-1',
+        ),
+      ).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  describe('Agent PDF and Email confidentiality', () => {
+    function createConfidentialityJob() {
+      return {
+        id: 'job-conf-1',
+        jobNo: 'AIR-01-2027-00099',
+        jobType: 'FEDEX_COURIER',
+        mode: 'AIR',
+        operationalStatus: 'CREATED',
+        createdAt: new Date('2027-01-01T00:00:00.000Z'),
+        originText: 'Dubai DXB',
+        destinationText: 'Kuwait KWI',
+        originPort: null,
+        destinationPort: null,
+        currency: { code: 'KWD' },
+        customer: { name: 'Confidential Customer', code: 'CUS-99' },
+        budgetRevenueTotal: '9876.54',
+        budgetCostTotal: '4000.00',
+        quotationCarrierCharges: '9876.54',
+        directDetails: {
+          awbNumber: 'AWB-778899',
+          localContactName: 'Kuwait Ops Desk',
+          localContactPhone: '+965 55001122',
+          localContactEmail: 'ops@kuwait-desk.example',
+        },
+        booking: {
+          bookingNo: 'BKG-00099',
+          quotationVersion: {
+            quotation: { quotationNo: 'QTN-2027-0099', enquiry: null },
+          },
+        },
+        budgetLines: [
+          {
+            deletedAt: null,
+            chargeCode: { code: 'FRT' },
+            vendor: { name: 'Overseas Agent Partner' },
+            quantity: '1',
+            unitRate: '400.00',
+            budgetCost: '400.00',
+            budgetRevenue: '1234.56',
+            currency: { code: 'KWD' },
+          },
+        ],
+      };
+    }
+
+    it('generateJobPdf excludes customer selling rates, revenue, profit, and margins while keeping operational and local contact details', async () => {
+      const job = createConfidentialityJob();
+      const prismaMock = {
+        job: { findUnique: vi.fn().mockResolvedValue(job) },
+      };
+      const service = new JobsService(
+        prismaMock as never,
+        createApprovalsServiceMock() as never,
+      );
+
+      const pdf = await service.generateJobPdf('job-conf-1');
+      const text = pdf.buffer.toString('latin1');
+
+      expect(text).toContain('AIR-01-2027-00099');
+      expect(text).toContain('Kuwait Ops Desk');
+      expect(text).toContain('+965 55001122');
+      expect(text).toContain('Overseas Agent Partner');
+      expect(text).toContain('400.00');
+      expect(text).not.toContain('1234.56');
+      expect(text).not.toContain('9876.54');
+      expect(text).not.toContain('Profit');
+      expect(text).not.toContain('Margin');
+    });
+
+    it('sendAgentBookingEmail excludes selling rates, revenue, profit, margins and does not attach PDFs', async () => {
+      const job = createConfidentialityJob();
+      const sendEmail = vi.fn().mockResolvedValue({ status: 'ACCEPTED_BY_SMTP' });
+      const prismaMock = {
+        job: { findUnique: vi.fn().mockResolvedValue(job) },
+        auditLog: { create: vi.fn().mockResolvedValue({ id: 'audit-email-1' }) },
+      };
+      const service = new JobsService(
+        prismaMock as never,
+        createApprovalsServiceMock() as never,
+        { sendEmail } as never,
+      );
+
+      const res = await service.sendAgentBookingEmail(
+        'job-conf-1',
+        {
+          recipientEmail: 'agent@overseas.example',
+          localContactName: 'Kuwait Ops Desk',
+          localContactPhone: '+965 55001122',
+          localContactEmail: 'ops@kuwait-desk.example',
+        },
+        'actor-1',
+      );
+
+      expect(res.deliveryStatus).toBe('ACCEPTED_BY_SMTP');
+      expect(sendEmail).toHaveBeenCalledTimes(1);
+      const emailArg = sendEmail.mock.calls[0][0];
+      expect(emailArg.attachments).toBeUndefined();
+      expect(emailArg.body).toContain('AIR-01-2027-00099');
+      expect(emailArg.body).toContain('AWB-778899');
+      expect(emailArg.body).toContain('Kuwait Ops Desk');
+      expect(emailArg.body).not.toContain('1234.56');
+      expect(emailArg.body).not.toContain('9876.54');
+      expect(emailArg.body).not.toContain('Profit');
+      expect(emailArg.body).not.toContain('Margin');
     });
   });
 });

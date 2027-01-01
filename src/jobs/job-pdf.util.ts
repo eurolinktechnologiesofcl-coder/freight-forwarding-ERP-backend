@@ -91,6 +91,11 @@ export function buildJobBookingPdf(data: JobBookingPdfInput): Buffer {
   drawText('Kuwait Operations Desk', 160, 776, 8.5, false, 0.35, 0.4, 0.48);
   drawText('JOB / BOOKING CONFIRMATION', 160, 756, 13, true, 0.95, 0.4, 0.0);
 
+  drawText('Office #5, Floor 5, Arbeed Gallery', 370, 790, 7.5, false, 0.35, 0.4, 0.48);
+  drawText('Habib Munawer Street', 370, 780, 7.5, false, 0.35, 0.4, 0.48);
+  drawText('Farwaniya - Kuwait', 370, 770, 7.5, false, 0.35, 0.4, 0.48);
+  drawText('Tel: +965 55404634 | info.kw@apexfls.com', 370, 760, 7.5, false, 0.35, 0.4, 0.48);
+
   // Box 1: Job Summary
   const box1Top = 724;
   const box1H = 92;

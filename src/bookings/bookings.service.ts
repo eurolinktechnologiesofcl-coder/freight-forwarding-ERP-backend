@@ -186,6 +186,12 @@ const bookingInclude = {
   },
 } satisfies Prisma.BookingInclude;
 
+const APEX_KUWAIT_BOOKING_CONTACT = {
+  contactName: 'APEX GLOBAL LOGISTICS',
+  phone: '+965 55404634',
+  email: 'info.kw@apexfls.com',
+} as const;
+
 @Injectable()
 export class BookingsService {
   constructor(private readonly prisma: PrismaService) {}
@@ -208,12 +214,9 @@ export class BookingsService {
           throw new NotFoundException(`Quotation ${quotationId} not found`);
         }
 
-        if (
-          quotation.status === QuotationStatus.LOST ||
-          quotation.status === QuotationStatus.EXPIRED
-        ) {
+        if (quotation.status !== QuotationStatus.WON) {
           throw new ConflictException(
-            `Cannot convert Quotation ${quotation.quotation_no} with status ${quotation.status} to a booking`,
+            `Cannot convert Quotation ${quotation.quotation_no} with status ${quotation.status} to a booking; only WON quotations can be converted`,
           );
         }
 
@@ -557,12 +560,9 @@ export class BookingsService {
           );
         }
 
-        if (
-          quotation.status === QuotationStatus.LOST ||
-          quotation.status === QuotationStatus.EXPIRED
-        ) {
+        if (quotation.status !== QuotationStatus.WON) {
           throw new ConflictException(
-            `Cannot confirm Booking ${booking.booking_no} because Quotation ${quotation.quotation_no} is ${quotation.status}`,
+            `Cannot confirm Booking ${booking.booking_no} because Quotation ${quotation.quotation_no} has status ${quotation.status}; only WON quotations can be confirmed`,
           );
         }
 
@@ -722,7 +722,7 @@ export class BookingsService {
             costingVersionId: version.costing_version_id,
             customerId: booking.customer_id,
             currencyId: version.currency_id,
-            budgetStatus: JobBudgetStatus.PENDING,
+            budgetStatus: createdJob.budgetStatus,
             creditCheckStatus: JobCreditCheckStatus.PENDING,
             operationalStatus: JobOperationalStatus.CREATED,
           },
@@ -1007,6 +1007,9 @@ export class BookingsService {
       currencyCode: '-',
       quotationNo: booking.quotationVersion?.quotation?.quotationNo ?? null,
       bookingNo: booking.bookingNo,
+      localContactName: APEX_KUWAIT_BOOKING_CONTACT.contactName,
+      localContactPhone: APEX_KUWAIT_BOOKING_CONTACT.phone,
+      localContactEmail: APEX_KUWAIT_BOOKING_CONTACT.email,
       detailRows,
       vendorRateLines: jobBudgetLines.map((bl) => ({
         chargeCode: bl.chargeCode
