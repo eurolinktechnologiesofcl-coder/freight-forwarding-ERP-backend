@@ -123,6 +123,29 @@ export class AuditLogsService {
       ? `${row.action} — Note: ${note}`
       : row.description || row.action;
 
+    const formatSnapshot = (val: unknown): string | undefined => {
+      if (val === undefined || val === null) return undefined;
+      if (typeof val === 'string') return val.trim() || undefined;
+      if (typeof val === 'object' && !Array.isArray(val)) {
+        const entries = Object.entries(val as Record<string, unknown>).filter(
+          ([, v]) => v !== undefined && v !== null && v !== '',
+        );
+        if (entries.length === 0) return undefined;
+        return entries
+          .map(([k, v]) =>
+            `${k}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`,
+          )
+          .join(' | ');
+      }
+      return JSON.stringify(val);
+    };
+
+    const oldValue = formatSnapshot(parsed?.before);
+    const newValue =
+      formatSnapshot(parsed?.after) ??
+      (note ? `note: ${note}` : undefined) ??
+      (parsed ? formatSnapshot(parsed) : undefined);
+
     return {
       id: row.id,
       timestamp: row.createdAt.toISOString(),
@@ -132,6 +155,8 @@ export class AuditLogsService {
       description: formattedDescription,
       note: note || null,
       recordReference,
+      oldValue,
+      newValue,
       rawDescription: row.description,
     };
   }
