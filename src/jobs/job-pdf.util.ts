@@ -20,6 +20,13 @@ export interface JobBookingPdfInput {
   localContactPhone?: string | null;
   localContactEmail?: string | null;
   detailRows: Array<[string, string]>;
+  vendorRateLines?: Array<{
+    chargeCode: string;
+    vendorName: string;
+    quantity: string;
+    cost: string;
+    currencyCode: string;
+  }>;
 }
 
 function escapePdfText(text: string): string {
@@ -142,7 +149,7 @@ export function buildJobBookingPdf(data: JobBookingPdfInput): Buffer {
   // Box 3: Shipment / Direct Job Details
   const box3Top = box2Top - box2H - 14;
   const rowCount = Math.max(data.detailRows.length, 1);
-  const box3H = Math.min(340, 32 + rowCount * 16);
+  const box3H = Math.min(230, 32 + Math.min(rowCount, 12) * 15);
   drawRect(marginX, box3Top - box3H, contentWidth, box3H);
   drawLine(marginX, box3Top - 20, marginX + contentWidth, box3Top - 20);
   drawText('SHIPMENT & OPERATIONAL DETAILS', marginX + 10, box3Top - 14, 8.5, true);
@@ -151,15 +158,43 @@ export function buildJobBookingPdf(data: JobBookingPdfInput): Buffer {
   if (data.detailRows.length === 0) {
     drawText('Standard freight job created.', marginX + 10, yRow, 8.5, false, 0.4, 0.45, 0.5);
   } else {
-    for (const [label, val] of data.detailRows.slice(0, 18)) {
+    for (const [label, val] of data.detailRows.slice(0, 12)) {
       drawText(`${truncateText(label, 28)}:`, marginX + 10, yRow, 8.5, true);
       drawText(truncateText(val || '-', 68), marginX + 160, yRow, 8.5);
-      yRow -= 16;
+      yRow -= 15;
     }
   }
 
+  // Box 4: Vendor Rates (Cost Only — Never Revenue or Total Budget)
+  const vLines = data.vendorRateLines ?? [];
+  let nextBottomY = box3Top - box3H;
+  if (vLines.length > 0) {
+    const box4Top = nextBottomY - 12;
+    const shownLines = vLines.slice(0, 8);
+    const box4H = 38 + shownLines.length * 15;
+    drawRect(marginX, box4Top - box4H, contentWidth, box4H);
+    drawLine(marginX, box4Top - 20, marginX + contentWidth, box4Top - 20);
+    drawText('VENDOR RATES', marginX + 10, box4Top - 14, 8.5, true);
+
+    drawLine(marginX, box4Top - 34, marginX + contentWidth, box4Top - 34);
+    drawText('CHARGE', marginX + 10, box4Top - 30, 8, true);
+    drawText('VENDOR', marginX + 185, box4Top - 30, 8, true);
+    drawText('QTY', marginX + 355, box4Top - 30, 8, true);
+    drawText('VENDOR RATE', marginX + 425, box4Top - 30, 8, true);
+
+    let vy = box4Top - 48;
+    for (const vl of shownLines) {
+      drawText(truncateText(vl.chargeCode, 28), marginX + 10, vy, 8);
+      drawText(truncateText(vl.vendorName || '-', 28), marginX + 185, vy, 8);
+      drawText(vl.quantity, marginX + 355, vy, 8);
+      drawText(`${vl.currencyCode} ${vl.cost}`, marginX + 425, vy, 8, true);
+      vy -= 15;
+    }
+    nextBottomY = box4Top - box4H;
+  }
+
   // Footer
-  const footerY = Math.max(48, box3Top - box3H - 28);
+  const footerY = Math.max(48, nextBottomY - 24);
   drawText(
     'Please confirm receipt of this booking confirmation and share agent handling updates with our Kuwait desk.',
     marginX,

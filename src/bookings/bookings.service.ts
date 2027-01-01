@@ -952,6 +952,20 @@ export class BookingsService {
       detailRows.push(['Notes', lead.notes]);
     }
 
+    const jobBudgetLines = booking.job?.id
+      ? await this.prisma.jobBudgetLine.findMany({
+          where: { jobId: booking.job.id, deletedAt: null },
+          orderBy: { createdAt: 'asc' },
+          select: {
+            quantity: true,
+            budgetCost: true,
+            chargeCode: { select: { code: true, name: true } },
+            vendor: { select: { name: true } },
+            currency: { select: { code: true } },
+          },
+        })
+      : [];
+
     const buffer = buildJobBookingPdf({
       jobNo: booking.job?.jobNo ?? booking.bookingNo,
       jobTypeLabel: booking.job
@@ -968,6 +982,15 @@ export class BookingsService {
       quotationNo: booking.quotationVersion?.quotation?.quotationNo ?? null,
       bookingNo: booking.bookingNo,
       detailRows,
+      vendorRateLines: jobBudgetLines.map((bl) => ({
+        chargeCode: bl.chargeCode
+          ? `${bl.chargeCode.code} - ${bl.chargeCode.name}`
+          : '-',
+        vendorName: bl.vendor?.name ?? '-',
+        quantity: Number(bl.quantity ?? 1).toFixed(2),
+        cost: Number(bl.budgetCost ?? 0).toFixed(2),
+        currencyCode: bl.currency?.code ?? '-',
+      })),
     });
 
     return {

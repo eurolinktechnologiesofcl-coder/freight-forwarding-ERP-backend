@@ -172,6 +172,11 @@ const JOB_INCLUDE = {
           name: true,
         },
       },
+      currency: {
+        select: {
+          code: true,
+        },
+      },
     },
   },
   creditChecks: {
@@ -1748,6 +1753,15 @@ export class JobsService {
           ? direct.localContactEmail
           : null),
       detailRows,
+      vendorRateLines: (job.budgetLines ?? []).map((bl) => ({
+        chargeCode: bl.chargeCode
+          ? `${bl.chargeCode.code} - ${bl.chargeCode.name}`
+          : '-',
+        vendorName: bl.vendor?.name ?? '-',
+        quantity: Number(bl.quantity ?? 1).toFixed(2),
+        cost: Number(bl.budgetCost ?? 0).toFixed(2),
+        currencyCode: bl.currency?.code ?? job.currency?.code ?? 'USD',
+      })),
     };
   }
 
