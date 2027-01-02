@@ -26,6 +26,10 @@ export class ListLeadsQueryDto {
   limit?: number = 50;
 
   @IsOptional()
+  @IsUUID()
+  customerId?: string;
+
+  @IsOptional()
   @IsEnum(LeadStatus)
   status?: LeadStatus;
 

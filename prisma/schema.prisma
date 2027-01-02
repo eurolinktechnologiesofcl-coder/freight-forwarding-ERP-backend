@@ -833,6 +833,7 @@ model Customer {
   creditProfile     CustomerCreditProfile?
   contacts          CustomerContact[]
   activities        CustomerActivity[]
+  leads             Lead[]
   enquiries         SalesEnquiry[]
   quotations        Quotation[]
   bookings          Booking[]
@@ -1289,6 +1290,7 @@ enum CreditHoldReleaseType {
 
 model Lead {
   id               String        @id @default(uuid()) @db.Uuid
+  customerId       String?       @map("customer_id") @db.Uuid
   customerName     String        @map("customer_name") @db.VarChar(200)
   contactPerson    String?       @map("contact_person") @db.VarChar(150)
   contactEmail     String?       @map("contact_email") @db.VarChar(255)
@@ -1318,6 +1320,7 @@ model Lead {
   updatedAt            DateTime      @updatedAt @map("updated_at")
 
   country         Country        @relation(fields: [countryId], references: [id], onDelete: Restrict)
+  customer        Customer?      @relation(fields: [customerId], references: [id], onDelete: Restrict)
   state           State?         @relation(fields: [stateId], references: [id], onDelete: Restrict)
   city            City?          @relation(fields: [cityId], references: [id], onDelete: Restrict)
   originPort      Port?          @relation("LeadOriginPort", fields: [originPortId], references: [id], onDelete: Restrict)
@@ -1330,6 +1333,7 @@ model Lead {
   enquiry    SalesEnquiry?
 
   @@index([countryId, stateId, cityId])
+  @@index([customerId])
   @@index([status, assignedToId])
   @@index([salesPersonId])
   @@map("leads")

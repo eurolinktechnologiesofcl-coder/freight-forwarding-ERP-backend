@@ -1,4 +1,8 @@
-import { ConflictException } from '@nestjs/common';
+import {
+  ConflictException,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import {
   LeadStatus,
   NotificationDeliveryStatus,
@@ -735,5 +739,327 @@ describe('LeadsService', () => {
         }),
       }),
     );
+  });
+
+  describe('Phase 2F: Multiple Leads per Customer (customerId)', () => {
+    const custA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const custB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
+    it('creates multiple Leads for the same active customerId and separate Leads for a different customerId', async () => {
+      for (const [idx, cid, mode] of [
+        [1, custA, TransportMode.SEA],
+        [2, custA, TransportMode.AIR],
+        [3, custB, TransportMode.ROAD],
+      ] as const) {
+        txMock.$queryRaw
+          .mockResolvedValueOnce([{ id: countryId, is_active: true }])
+          .mockResolvedValueOnce([{ id: cid, is_active: true }]);
+        const leadObj = {
+          id: `lead-${idx}`,
+          customerId: cid,
+          customerName: cid === custA ? 'ABC Trading' : 'Other Co',
+          origin: 'Kochi',
+          destination: 'Kuwait',
+          mode,
+          countryId,
+          stateId: null,
+          cityId: null,
+          status: LeadStatus.NEW,
+        };
+        txMock.lead.create.mockResolvedValueOnce(leadObj);
+        txMock.vendor.findMany.mockResolvedValueOnce([]);
+        txMock.systemSetting.findUnique.mockResolvedValueOnce(null);
+        prismaMock.lead.findUnique.mockResolvedValueOnce(leadObj);
+
+        const res = await service.createLead(
+          {
+            customerId: cid,
+            customerName: cid === custA ? 'ABC Trading' : 'Other Co',
+            origin: 'Kochi',
+            destination: 'Kuwait',
+            mode,
+            countryId,
+          },
+          actorId,
+        );
+        expect(res.customerId).toBe(cid);
+        expect(txMock.lead.create).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({ customerId: cid, mode }),
+          }),
+        );
+      }
+    });
+
+    it('rejects non-existent or inactive customerId on createLead', async () => {
+      txMock.$queryRaw
+        .mockResolvedValueOnce([{ id: countryId, is_active: true }])
+        .mockResolvedValueOnce([]);
+
+      await expect(
+        service.createLead(
+          {
+            customerId: custA,
+            customerName: 'Missing Co',
+            origin: 'IN',
+            destination: 'KW',
+            mode: TransportMode.SEA,
+            countryId,
+          },
+          actorId,
+        ),
+      ).rejects.toThrow(NotFoundException);
+
+      txMock.$queryRaw
+        .mockResolvedValueOnce([{ id: countryId, is_active: true }])
+        .mockResolvedValueOnce([{ id: custA, is_active: false }]);
+
+      await expect(
+        service.createLead(
+          {
+            customerId: custA,
+            customerName: 'Inactive Co',
+            origin: 'IN',
+            destination: 'KW',
+            mode: TransportMode.SEA,
+            countryId,
+          },
+          actorId,
+        ),
+      ).rejects.toThrow(UnprocessableEntityException);
+    });
+
+    it('filters listLeads by customerId', async () => {
+      prismaMock.lead.findMany.mockResolvedValueOnce([
+        { id: leadId, customerId: custA, customerName: 'ABC Trading' },
+      ]);
+      prismaMock.lead.count.mockResolvedValueOnce(1);
+
+      const res = await service.listLeads({ customerId: custA });
+      expect(res.meta.total).toBe(1);
+      expect(prismaMock.lead.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ customerId: custA }),
+        }),
+      );
+    });
+
+    it('preserves customerId on unrelated updateLead edits and blocks reassignment when SalesEnquiry exists', async () => {
+      const updatedAt = new Date('2027-01-01T00:00:00.000Z');
+      txMock.lead.findUnique.mockResolvedValueOnce({
+        id: leadId,
+        countryId,
+        stateId: null,
+        cityId: null,
+        assignedToId: null,
+        status: LeadStatus.NEW,
+        updatedAt,
+      });
+      txMock.$queryRaw
+        .mockResolvedValueOnce([{ id: countryId, is_active: true }])
+        .mockResolvedValueOnce([
+          {
+            id: leadId,
+          customer_id: custA,
+          customer_name: 'ABC Trading (Renamed)',
+          contact_person: null,
+          contact_email: null,
+          contact_phone: null,
+          origin: 'Kochi',
+          destination: 'Kuwait',
+          origin_port_id: null,
+          destination_port_id: null,
+          mode: TransportMode.SEA,
+          incoterm_id: null,
+          cargo_description: null,
+          commodity_description: null,
+          weight: null,
+          package_count: null,
+          package_dimensions: null,
+          operations_details: null,
+          notes: null,
+          country_id: countryId,
+          state_id: null,
+          city_id: null,
+          status: LeadStatus.NEW,
+          assigned_to_id: null,
+          sales_person_id: null,
+          sales_person_name: null,
+          updated_at: updatedAt,
+        },
+      ]);
+      txMock.lead.update.mockResolvedValueOnce({
+        id: leadId,
+        customerId: custA,
+        customerName: 'ABC Trading (Renamed)',
+        origin: 'Kochi',
+        destination: 'Kuwait',
+        mode: TransportMode.SEA,
+        countryId,
+        stateId: null,
+        cityId: null,
+        status: LeadStatus.NEW,
+        notes: 'Weight updated',
+      });
+      txMock.vendor.findMany.mockResolvedValueOnce([]);
+      txMock.systemSetting.findUnique.mockResolvedValueOnce(null);
+      prismaMock.lead.findUnique.mockResolvedValueOnce({
+        id: leadId,
+        customerId: custA,
+        customerName: 'ABC Trading (Renamed)',
+        origin: 'Kochi',
+        destination: 'Kuwait',
+        mode: TransportMode.SEA,
+        countryId,
+        stateId: null,
+        cityId: null,
+        status: LeadStatus.NEW,
+        notes: 'Weight updated',
+      });
+
+      await service.updateLead(leadId, { notes: 'Weight updated' }, actorId);
+      expect(txMock.lead.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ customerId: custA }),
+        }),
+      );
+
+      // Reassigning customerId when a SalesEnquiry exists must be rejected
+      txMock.lead.findUnique.mockResolvedValueOnce({
+        id: leadId,
+        countryId,
+        stateId: null,
+        cityId: null,
+        assignedToId: null,
+        status: LeadStatus.NOTIFIED,
+        updatedAt,
+      });
+      txMock.$queryRaw
+        .mockResolvedValueOnce([{ id: countryId, is_active: true }])
+        .mockResolvedValueOnce([
+          {
+            id: leadId,
+          customer_id: custA,
+          customer_name: 'ABC Trading',
+          origin: 'Kochi',
+          destination: 'Kuwait',
+          origin_port_id: null,
+          destination_port_id: null,
+          mode: TransportMode.SEA,
+          incoterm_id: null,
+          country_id: countryId,
+          state_id: null,
+          city_id: null,
+          status: LeadStatus.NOTIFIED,
+          assigned_to_id: null,
+          sales_person_id: null,
+          sales_person_name: null,
+          updated_at: updatedAt,
+        },
+      ]);
+      txMock.salesEnquiry.findUnique.mockResolvedValueOnce({ id: 'enq-1' });
+
+      await expect(
+        service.updateLead(leadId, { customerId: custB }, actorId),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('enforces convertToEnquiry customerId consistency and preserves legacy NULL customerId', async () => {
+      // 1) Lead linked to custA rejects conversion with custB
+      txMock.$queryRaw
+        .mockResolvedValueOnce([{ id: custB, is_active: true }])
+        .mockResolvedValueOnce([
+          {
+            id: leadId,
+            customer_id: custA,
+            status: LeadStatus.NOTIFIED,
+            mode: TransportMode.SEA,
+          },
+        ]);
+
+      await expect(
+        service.convertToEnquiry(
+          leadId,
+          { enquiryNo: 'ENQ-2027-001', customerId: custB },
+          actorId,
+        ),
+      ).rejects.toThrow(ConflictException);
+
+      // 2) Lead linked to custA preserves custA on SalesEnquiry when dto.customerId is omitted
+      txMock.$queryRaw.mockResolvedValueOnce([
+        {
+          id: leadId,
+          customer_id: custA,
+          status: LeadStatus.NOTIFIED,
+          mode: TransportMode.SEA,
+          origin_port_id: null,
+          destination_port_id: null,
+          incoterm_id: null,
+          cargo_description: null,
+          commodity_description: null,
+          weight: null,
+          package_count: null,
+          package_dimensions: null,
+          assigned_to_id: null,
+        },
+      ]);
+      txMock.salesEnquiry.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(null);
+      txMock.salesEnquiry.create.mockResolvedValueOnce({
+        id: 'enq-2',
+        enquiryNo: 'ENQ-2027-002',
+        customerId: custA,
+      });
+
+      await service.convertToEnquiry(
+        leadId,
+        { enquiryNo: 'ENQ-2027-002' },
+        actorId,
+      );
+      expect(txMock.salesEnquiry.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ customerId: custA }),
+        }),
+      );
+
+      // 3) Legacy Lead with NULL customer_id preserves NULL when no dto.customerId is given
+      txMock.$queryRaw.mockResolvedValueOnce([
+        {
+          id: leadId,
+          customer_id: null,
+          status: LeadStatus.NOTIFIED,
+          mode: TransportMode.AIR,
+          origin_port_id: null,
+          destination_port_id: null,
+          incoterm_id: null,
+          cargo_description: null,
+          commodity_description: null,
+          weight: null,
+          package_count: null,
+          package_dimensions: null,
+          assigned_to_id: null,
+        },
+      ]);
+      txMock.salesEnquiry.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(null);
+      txMock.salesEnquiry.create.mockResolvedValueOnce({
+        id: 'enq-3',
+        enquiryNo: 'ENQ-2027-003',
+        customerId: null,
+      });
+
+      await service.convertToEnquiry(
+        leadId,
+        { enquiryNo: 'ENQ-2027-003' },
+        actorId,
+      );
+      expect(txMock.salesEnquiry.create).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ customerId: null }),
+        }),
+      );
+    });
   });
 });

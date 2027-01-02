@@ -19,6 +19,11 @@ import {
 import { PackageDimensionItemDto } from './package-dimension-item.dto.js';
 
 export class CreateLeadDto {
+  @IsOptional()
+  @ValidateIf((_: unknown, value: unknown) => value !== null && value !== '')
+  @IsUUID()
+  customerId?: string | null;
+
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() : value,
   )

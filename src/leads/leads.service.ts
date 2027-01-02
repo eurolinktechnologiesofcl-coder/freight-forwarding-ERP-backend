@@ -64,6 +64,7 @@ interface LockedCityRow {
 
 interface LockedLeadRow {
   id: string;
+  customer_id: string | null;
   customer_name: string;
   contact_person: string | null;
   contact_email: string | null;
@@ -118,6 +119,7 @@ interface ClaimedLeadDispatch {
 
 const LEAD_SELECT = {
   id: true,
+  customerId: true,
   customerName: true,
   contactPerson: true,
   contactEmail: true,
@@ -168,6 +170,9 @@ const LEAD_SELECT = {
   salesPersonName: true,
   salesPerson: {
     select: { id: true, userCode: true, name: true, email: true },
+  },
+  customer: {
+    select: { id: true, code: true, name: true, isActive: true },
   },
   enquiry: {
     select: { id: true, enquiryNo: true, status: true },
@@ -258,6 +263,7 @@ export class LeadsService {
 
   async createLead(dto: CreateLeadDto, actorId: string) {
     const countryId = dto.countryId;
+    const customerId = dto.customerId || null;
     const stateId = dto.stateId ?? null;
     const cityId = dto.cityId ?? null;
     const assignedToId = dto.assignedToId ?? null;
@@ -303,6 +309,9 @@ export class LeadsService {
       if (salesPersonId) {
         await this.lockAndValidateActiveUser(tx, salesPersonId);
       }
+      if (customerId) {
+        await this.lockAndValidateActiveCustomer(tx, customerId);
+      }
 
       const originText =
         dto.origin?.trim() ||
@@ -343,6 +352,7 @@ export class LeadsService {
 
       const created = await tx.lead.create({
         data: {
+          customerId,
           customerName: dto.customerName.trim(),
           contactPerson: dto.contactPerson ?? null,
           contactEmail: dto.contactEmail ?? null,
@@ -522,6 +532,7 @@ export class LeadsService {
     const skip = (page - 1) * limit;
 
     const where: Prisma.LeadWhereInput = {};
+    if (query.customerId !== undefined) where.customerId = query.customerId;
     if (query.status !== undefined) where.status = query.status;
     if (query.mode !== undefined) where.mode = query.mode;
     if (query.countryId !== undefined) where.countryId = query.countryId;
@@ -727,7 +738,31 @@ export class LeadsService {
               : new Prisma.Decimal(dto.weight)
             : locked.weight;
 
+      const nextCustomerId =
+        dto.customerId !== undefined
+          ? dto.customerId || null
+          : locked.customer_id;
+
+      if (
+        dto.customerId !== undefined &&
+        nextCustomerId !== locked.customer_id
+      ) {
+        const linkedEnquiry = await tx.salesEnquiry.findUnique({
+          where: { leadId: id },
+          select: { id: true },
+        });
+        if (linkedEnquiry) {
+          throw new ConflictException(
+            `Cannot reassign customer on lead ${id} because it already has a linked SalesEnquiry`,
+          );
+        }
+        if (nextCustomerId) {
+          await this.lockAndValidateActiveCustomer(tx, nextCustomerId);
+        }
+      }
+
       const nextValues = {
+        customerId: nextCustomerId,
         customerName:
           dto.customerName !== undefined
             ? dto.customerName.trim()
@@ -814,6 +849,7 @@ export class LeadsService {
       }
 
       const currentValues = {
+        customerId: locked.customer_id,
         customerName: locked.customer_name,
         contactPerson: locked.contact_person,
         contactEmail: locked.contact_email,
@@ -1256,17 +1292,7 @@ export class LeadsService {
     try {
       return await this.prisma.$transaction(async (tx) => {
         if (dto.customerId) {
-          const cust = await tx.$queryRaw<LockedActiveRow[]>`
-            SELECT id, is_active FROM customers WHERE id = ${dto.customerId}::uuid FOR SHARE
-          `;
-          if (cust.length === 0) {
-            throw new NotFoundException(`Customer ${dto.customerId} not found`);
-          }
-          if (!cust[0].is_active) {
-            throw new UnprocessableEntityException(
-              `Customer ${dto.customerId} is inactive`,
-            );
-          }
+          await this.lockAndValidateActiveCustomer(tx, dto.customerId);
         }
 
         const portIds = Array.from(
@@ -1307,6 +1333,15 @@ export class LeadsService {
         }
 
         const lead = await this.lockLeadForUpdate(tx, id);
+        if (
+          lead.customer_id &&
+          dto.customerId &&
+          dto.customerId !== lead.customer_id
+        ) {
+          throw new ConflictException(
+            `Lead ${id} is linked to customer ${lead.customer_id} and cannot be converted with customer ${dto.customerId}`,
+          );
+        }
         if (lead.status === LeadStatus.CONVERTED) {
           throw new ConflictException(`Lead ${id} is already converted`);
         }
@@ -1340,7 +1375,7 @@ export class LeadsService {
           data: {
             enquiryNo,
             leadId: id,
-            customerId: dto.customerId ?? null,
+            customerId: lead.customer_id ?? dto.customerId ?? null,
             originPortId: dto.originPortId ?? lead.origin_port_id ?? null,
             destinationPortId:
               dto.destinationPortId ?? lead.destination_port_id ?? null,
@@ -1896,6 +1931,7 @@ export class LeadsService {
     const rows = await tx.$queryRaw<LockedLeadRow[]>`
       SELECT
         id,
+        customer_id,
         customer_name,
         contact_person,
         contact_email,
@@ -2062,6 +2098,24 @@ export class LeadsService {
     }
     if (!user.is_active) {
       throw new UnprocessableEntityException(`User ${userId} is inactive`);
+    }
+  }
+
+  private async lockAndValidateActiveCustomer(
+    tx: Prisma.TransactionClient,
+    customerId: string,
+  ) {
+    const rows = await tx.$queryRaw<LockedActiveRow[]>`
+      SELECT id, is_active FROM customers WHERE id = ${customerId}::uuid FOR SHARE
+    `;
+    const customer = rows[0];
+    if (!customer) {
+      throw new NotFoundException(`Customer ${customerId} not found`);
+    }
+    if (!customer.is_active) {
+      throw new UnprocessableEntityException(
+        `Customer ${customerId} is inactive`,
+      );
     }
   }
 
