@@ -1852,20 +1852,23 @@ export class JobsService {
         job.booking?.quotationVersion?.quotation?.quotationNo ?? null,
       bookingNo: job.booking?.bookingNo ?? null,
       localContactName:
-        overrides?.localContactName ??
-        (typeof direct.localContactName === 'string'
-          ? direct.localContactName
-          : null),
+        overrides?.localContactName ||
+        (typeof direct.localContactName === 'string' &&
+        direct.localContactName.trim()
+          ? direct.localContactName.trim()
+          : 'Kuwait Operations Desk'),
       localContactPhone:
-        overrides?.localContactPhone ??
-        (typeof direct.localContactPhone === 'string'
-          ? direct.localContactPhone
-          : null),
+        overrides?.localContactPhone ||
+        (typeof direct.localContactPhone === 'string' &&
+        direct.localContactPhone.trim()
+          ? direct.localContactPhone.trim()
+          : '+965 55404634'),
       localContactEmail:
-        overrides?.localContactEmail ??
-        (typeof direct.localContactEmail === 'string'
-          ? direct.localContactEmail
-          : null),
+        overrides?.localContactEmail ||
+        (typeof direct.localContactEmail === 'string' &&
+        direct.localContactEmail.trim()
+          ? direct.localContactEmail.trim()
+          : 'info.kw@apexfls.com'),
       detailRows,
       vendorRateLines: (job.budgetLines ?? []).map((bl) => ({
         chargeCode: bl.chargeCode
