@@ -180,6 +180,8 @@ const QUOTATION_LIST_SELECT = {
         select: {
           id: true,
           customerName: true,
+          origin: true,
+          destination: true,
           salesPersonId: true,
           salesPersonName: true,
           operationsDetails: true,
@@ -296,6 +298,8 @@ const QUOTATION_DETAIL_SELECT = {
         select: {
           id: true,
           customerName: true,
+          origin: true,
+          destination: true,
           salesPersonId: true,
           salesPersonName: true,
           operationsDetails: true,
