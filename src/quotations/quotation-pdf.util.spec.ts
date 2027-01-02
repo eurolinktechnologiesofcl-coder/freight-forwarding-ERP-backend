@@ -3,6 +3,7 @@ import {
   buildCustomerQuotationPdf,
   type CustomerQuotationPdfInput,
 } from './quotation-pdf.util.js';
+import { getDefaultQuotationTerms } from './quotation-format.util.js';
 
 function baseInput(
   overrides: Partial<CustomerQuotationPdfInput> = {},
@@ -262,5 +263,34 @@ describe('buildCustomerQuotationPdf', () => {
     expect(text).not.toContain('ENQ-2027-0001');
     expect(text).toContain('QUOTATION NO');
     expect(text).toContain('ACCOUNT NO');
+  });
+
+  it('renders complete Sea Freight, Air Freight (1:6), and Courier (1:5) client terms without truncation', () => {
+    const seaPdf = buildCustomerQuotationPdf(
+      baseInput({
+        mode: 'Sea LCL',
+        termsAndConditions: getDefaultQuotationTerms('SEA', 'LCL'),
+      }),
+    ).toString('latin1');
+    expect(seaPdf).toContain('1. Subject to local charges and agent handling fee.');
+    expect(seaPdf).toContain('13. Payment terms: On arrival of cargo.');
+
+    const airPdf = buildCustomerQuotationPdf(
+      baseInput({
+        mode: 'Air Freight',
+        termsAndConditions: getDefaultQuotationTerms('AIR', 'AIR_CARGO'),
+      }),
+    ).toString('latin1');
+    expect(airPdf).toContain('4. Air freight volume ratio: 1:6 \\(1 CBM = 167 KG\\).');
+    expect(airPdf).toContain('14. Shipper/consignee must provide all necessary shipment documents.');
+
+    const courierPdf = buildCustomerQuotationPdf(
+      baseInput({
+        mode: 'Air Courier',
+        termsAndConditions: getDefaultQuotationTerms('AIR', 'COURIER'),
+      }),
+    ).toString('latin1');
+    expect(courierPdf).toContain('4. Air Freight is calculated based on a volume ratio of 1:5 \\(1 CBM = 200 KG\\).');
+    expect(courierPdf).toContain('14. Shipper/consignee must provide all necessary shipment documents.');
   });
 });

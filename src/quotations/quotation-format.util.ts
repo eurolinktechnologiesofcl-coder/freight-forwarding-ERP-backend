@@ -59,37 +59,69 @@ export function getDefaultQuotationTerms(
   const m = (mode ?? '').trim().toUpperCase();
   const l = (loadType ?? '').trim().toUpperCase();
 
-  const common = [
+  if (l === 'COURIER') {
+    return [
+      'Courier Terms & Conditions:',
+      '1. Rates are not applicable for hazardous, perishable, oversized, and non-stackable cargo.',
+      '2. Quotation excludes tax, customs duty, chamber attestation, legalization, loading at shipper site, packing, insurance, courier, etc. Additional charges apply if incurred.',
+      '3. Apex Global Logistics Co. is not responsible for checking/verifying shipping documents.',
+      '4. Air Freight is calculated based on a volume ratio of 1:5 (1 CBM = 200 KG).',
+      '5. Rates are valid only for mentioned cargo details. Changes may result in price variations.',
+      '6. Secondary screening at origin, if required, will incur additional charges.',
+      '7. Rates are subject to applicable surcharges (FSC, SSC, WRS) in the tariff at shipment time. Changes will be applied as actual.',
+      '8. Quoted rates are subject to applicable surcharges in effect at shipment time. Only surcharges included in the current tariff at quotation time are covered.',
+      '9. All shipments are subject to re-weighing and re-measurement by the airline or subcontractors.',
+      '10. Origin and destination local charges are additional if not included in the quotation.',
+      '11. Rates are subject to space and booking availability at shipment time.',
+      '12. Insurance is excluded. Shipper/consignee must arrange cargo insurance.',
+      '13. Quoted rates supersede prior quotations and oral agreements/discussions pertaining to the quoted rates.',
+      '14. Shipper/consignee must provide all necessary shipment documents.',
+    ].join('\n');
+  }
+
+  if (m === 'AIR') {
+    return [
+      'Air Freight Terms & Conditions:',
+      '1. Rates are not applicable for hazardous, perishable, oversized, and non-stackable cargo.',
+      '2. Quotation excludes tax, customs duty, chamber attestation, legalization, loading at shipper site, packing, insurance, courier, etc. Additional charges apply if incurred.',
+      '3. Apex Global Logistics Co. is not responsible for checking/verifying shipping documents.',
+      '4. Air freight volume ratio: 1:6 (1 CBM = 167 KG).',
+      '5. Rates are valid only for mentioned cargo details. Changes may result in price variations.',
+      '6. Secondary screening at origin, if required, will incur additional charges.',
+      '7. Rates are subject to applicable surcharges (FSC, SSC, WRS) in the tariff at shipment time. Changes will be applied as actual.',
+      '8. Quoted rates are subject to applicable surcharges in effect at shipment time. Only surcharges included in the current tariff at quotation time are covered.',
+      '9. All shipments are subject to re-weighing and re-measurement by the airline or subcontractors.',
+      '10. Origin and destination local charges are additional if not included in the quotation.',
+      '11. Rates are subject to space and booking availability at shipment time.',
+      '12. Insurance is excluded. Shipper/consignee must arrange cargo insurance.',
+      '13. Quoted rates supersede prior quotations and oral agreements/discussions pertaining to the quoted rates.',
+      '14. Shipper/consignee must provide all necessary shipment documents.',
+    ].join('\n');
+  }
+
+  if (m === 'SEA') {
+    return [
+      'Sea Freight Terms & Conditions:',
+      '1. Subject to local charges and agent handling fee.',
+      '2. Subject to WRS (if applicable).',
+      '3. Rates are valid only for mentioned cargo details; any change may result in price variation and will be charged proportionately.',
+      '4. Rates are subject to space and equipment availability.',
+      '5. Rates are subject to general cargo and weight acceptance by carrier. Please provide weight.',
+      '6. Packing/crating will be extra if required.',
+      '7. Subject to VGM (if applicable).',
+      '8. Offer valid for 15 days unless specified otherwise.',
+      '9. Congestion surcharge at Shuwaikh Port (if applicable).',
+      '10. Applicable for general cargo and stackable cargo only.',
+      '11. Apex Global Logistics Co. will not be responsible for delays from liners, port authorities, or force majeure conditions.',
+      '12. Insurance is not included. Shipper or consignee must arrange it. If Apex arranges it, additional cost will apply.',
+      '13. Payment terms: On arrival of cargo.',
+    ].join('\n');
+  }
+
+  return [
     'Common Conditions:',
     '1. Validity: Rates are valid until the date stated above and subject to carrier/space availability.',
     '2. Duties & Taxes: Local customs duties, VAT, inspection, and storage/demurrage charges are excluded unless specified.',
     '3. Insurance: Cargo insurance is not included unless explicitly quoted.',
-  ];
-
-  let modeSpecific: string[] = [];
-  if (l === 'COURIER') {
-    modeSpecific = [
-      'Courier Conditions:',
-      '- Chargeable weight is calculated on actual vs. volumetric weight (L x W x H / 5000), whichever is higher.',
-      '- Prohibited or restricted dangerous goods are excluded.',
-    ];
-  } else if (m === 'AIR') {
-    modeSpecific = [
-      'Air Freight Conditions:',
-      '- Chargeable weight is based on gross vs. volumetric weight (1:167 / 6000 cm3/kg), whichever is higher.',
-      '- Rates are subject to airline fuel/security surcharges prevailing at the time of uplift.',
-    ];
-  } else if (m === 'SEA') {
-    modeSpecific = [
-      l === 'FCL' || l === 'FCL_EMPTY'
-        ? 'Sea FCL Conditions:'
-        : 'Sea LCL / FCL Conditions:',
-      l === 'FCL' || l === 'FCL_EMPTY'
-        ? '- Container freight is quoted per container; free time at destination is as per carrier tariff.'
-        : '- LCL freight is calculated per CBM or 1,000 kg (W/M), whichever is higher.',
-      '- Subject to carrier BAF/CAF/PSS and port congestion surcharges at time of shipment.',
-    ];
-  }
-
-  return [...modeSpecific, ...common].join('\n');
+  ].join('\n');
 }

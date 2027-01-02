@@ -885,4 +885,117 @@ describe('QuotationsService Unit', () => {
       expect(txMock.quotation.create).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe('client-provided mode-based Terms and Conditions', () => {
+    it('returns identical 13-clause Sea Freight terms for SEA+LCL and SEA+FCL', () => {
+      const lcl = getDefaultQuotationTerms('SEA', 'LCL');
+      const fcl = getDefaultQuotationTerms('SEA', 'FCL');
+
+      expect(lcl).toBe(fcl);
+      expect(lcl).toContain('1. Subject to local charges and agent handling fee.');
+      expect(lcl).toContain('7. Subject to VGM (if applicable).');
+      expect(lcl).toContain('9. Congestion surcharge at Shuwaikh Port (if applicable).');
+      expect(lcl).toContain('13. Payment terms: On arrival of cargo.');
+    });
+
+    it('returns 14-clause Air Freight terms with 1:6 (167 KG) ratio for AIR+AIR_CARGO', () => {
+      const air = getDefaultQuotationTerms('AIR', 'AIR_CARGO');
+
+      expect(air).toContain('4. Air freight volume ratio: 1:6 (1 CBM = 167 KG).');
+      expect(air).toContain('7. Rates are subject to applicable surcharges (FSC, SSC, WRS) in the tariff at shipment time. Changes will be applied as actual.');
+      expect(air).toContain('8. Quoted rates are subject to applicable surcharges in effect at shipment time. Only surcharges included in the current tariff at quotation time are covered.');
+      expect(air).toContain('14. Shipper/consignee must provide all necessary shipment documents.');
+    });
+
+    it('returns 14-clause Courier terms with 1:5 (200 KG) ratio when loadType is COURIER', () => {
+      const courier = getDefaultQuotationTerms('AIR', 'COURIER');
+
+      expect(courier).toContain('Courier Terms & Conditions:');
+      expect(courier).toContain('4. Air Freight is calculated based on a volume ratio of 1:5 (1 CBM = 200 KG).');
+      expect(courier).not.toContain('167 KG');
+      expect(courier).toContain('14. Shipper/consignee must provide all necessary shipment documents.');
+    });
+
+    it('preserves existing saved version termsAndConditions and manual edits in updateDraftVersion', async () => {
+      const customDraftTerms = 'Custom negotiated terms v1';
+      prismaMock.quotationVersion.findFirst.mockResolvedValueOnce({
+        id: versionId,
+        quotationId,
+        versionNo: 1,
+        isLocked: false,
+        status: QuotationVersionStatus.DRAFT,
+        currencyId,
+        documentTemplateId: null,
+        costingVersionId: null,
+        quotation: {
+          id: quotationId,
+          enquiryId,
+          customerId: null,
+          status: QuotationStatus.DRAFT,
+        },
+      });
+      prismaMock.salesEnquiry.findUnique.mockResolvedValueOnce({
+        customerId: null,
+        leadId: null,
+      });
+      txMock.$queryRaw
+        .mockResolvedValueOnce([
+          {
+            id: enquiryId,
+            status: EnquiryStatus.OPEN,
+            enquiry_no: 'ENQ-001',
+            customer_id: null,
+            lead_id: null,
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            id: currencyId,
+            code: 'KWD',
+            decimal_places: 3,
+            is_base: true,
+            is_active: true,
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            id: quotationId,
+            quotation_no: 'QUO-001',
+            enquiry_id: enquiryId,
+            customer_id: null,
+            current_version_id: versionId,
+            approved_version_id: null,
+            status: QuotationStatus.DRAFT,
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            id: versionId,
+            quotation_id: quotationId,
+            version_no: 1,
+            currency_id: currencyId,
+            exchange_rate_snapshot: '1.000000',
+            valid_until: new Date('2027-02-01'),
+            status: QuotationVersionStatus.DRAFT,
+            is_locked: false,
+          },
+        ]);
+
+      await service.updateDraftVersion(
+        quotationId,
+        versionId,
+        { termsAndConditions: customDraftTerms },
+        actorId,
+      );
+
+      expect(txMock.quotationVersion.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: versionId },
+          data: expect.objectContaining({
+            termsAndConditions: customDraftTerms,
+          }),
+        }),
+      );
+    });
+  });
 });
