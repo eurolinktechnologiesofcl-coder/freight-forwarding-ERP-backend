@@ -340,7 +340,7 @@ export function buildCustomerQuotationPdf(
     );
   }
 
-  // Right metadata table (7 rows x 15pt = 105pt)
+  // Right metadata table (6 rows evenly filling row1Height)
   drawRect(rightBoxX, row1Top - row1Height, rightBoxW, row1Height);
   const metaSplitX = rightBoxX + 96;
   drawLine(metaSplitX, row1Top, metaSplitX, row1Top - row1Height);
@@ -349,17 +349,18 @@ export function buildCustomerQuotationPdf(
     ['QUOTATION DATE', data.quotationDate, false],
     ['VALID UNTIL', data.validUntil, false],
     ['EXECUTIVE', truncateText(data.executive || '-', 24), false],
-    ['ENQUIRY NO', truncateText(data.enquiryNo || '-', 24), false],
     ['ACCOUNT NO', truncateText(data.customerAccountNo || '-', 24), false],
     ['PREPARED BY', truncateText(data.preparedBy || '-', 24), false],
   ];
+  const metaRowHeight = row1Height / metaRows.length;
   metaRows.forEach(([label, val, isBold], idx) => {
-    const rowY = row1Top - (idx + 1) * 15;
+    const rowY = row1Top - (idx + 1) * metaRowHeight;
     if (idx < metaRows.length - 1) {
       drawLine(rightBoxX, rowY, rightBoxX + rightBoxW, rowY);
     }
-    drawText(label, rightBoxX + 6, rowY + 4.5, 7.5, true);
-    drawText(val, metaSplitX + 6, rowY + 4.5, 8, isBold);
+    const textOffset = (metaRowHeight - 7.5) / 2;
+    drawText(label, rightBoxX + 6, rowY + textOffset, 7.5, true);
+    drawText(val, metaSplitX + 6, rowY + textOffset, 8, isBold);
   });
 
   // Row 2: Shipment & Cargo Details Box

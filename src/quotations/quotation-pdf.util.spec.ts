@@ -253,4 +253,14 @@ describe('buildCustomerQuotationPdf', () => {
     expect(text).toContain('Lump Sum');
     expect(text).toContain('KWD 125.000');
   });
+
+  it('omits ENQUIRY NO row from the customer quotation PDF', () => {
+    const pdf = buildCustomerQuotationPdf(baseInput());
+    const text = pdf.toString('latin1');
+
+    expect(text).not.toContain('ENQUIRY NO');
+    expect(text).not.toContain('ENQ-2027-0001');
+    expect(text).toContain('QUOTATION NO');
+    expect(text).toContain('ACCOUNT NO');
+  });
 });
