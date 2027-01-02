@@ -12,6 +12,7 @@ import {
   ApprovalRequestStatus,
   CostingVersionStatus,
   EnquiryStatus,
+  LeadStatus,
   NotificationChannel,
   Prisma,
   QuotationStatus,
@@ -64,6 +65,7 @@ interface LockedEnquiryRow {
   status: EnquiryStatus;
   enquiry_no: string;
   customer_id: string | null;
+  lead_id?: string | null;
 }
 
 interface LockedCurrencyRow {
@@ -453,6 +455,7 @@ export class QuotationsService {
         const { enq, currencyMap, taxTypeMap } =
           await this.lockMasterRefsForQuotation(tx, {
             enquiryId: dto.enquiryId,
+            leadId: preMeta.enquiryLeadId,
             requireOpenEnquiry: true,
             customerIds: [dto.customerId, preMeta.enquiryCustomerId],
             currencyIds: [dto.currencyId],
@@ -712,6 +715,7 @@ export class QuotationsService {
         tx,
         {
           enquiryId: preQuotation.enquiryId,
+          leadId: preMeta.enquiryLeadId,
           requireOpenEnquiry: false,
           customerIds: [preQuotation.customerId, preMeta.enquiryCustomerId],
           currencyIds: [dto.currencyId],
@@ -919,6 +923,7 @@ export class QuotationsService {
         tx,
         {
           enquiryId: preVersion.quotation.enquiryId,
+          leadId: preMeta.enquiryLeadId,
           requireOpenEnquiry: false,
           customerIds: [
             preVersion.quotation.customerId,
@@ -2256,15 +2261,14 @@ export class QuotationsService {
     costingVersionId?: string | null;
   }): Promise<{
     enquiryCustomerId: string | null;
+    enquiryLeadId: string | null;
     costingId: string | null;
   }> {
     const [enq, cv] = await Promise.all([
-      params.customerId === undefined
-        ? this.prisma.salesEnquiry.findUnique({
-            where: { id: params.enquiryId },
-            select: { customerId: true },
-          })
-        : Promise.resolve(null),
+      this.prisma.salesEnquiry.findUnique({
+        where: { id: params.enquiryId },
+        select: { customerId: true, leadId: true },
+      }),
       params.costingVersionId
         ? this.prisma.costingVersion.findUnique({
             where: { id: params.costingVersionId },
@@ -2274,6 +2278,7 @@ export class QuotationsService {
     ]);
     return {
       enquiryCustomerId: enq?.customerId ?? null,
+      enquiryLeadId: enq?.leadId ?? null,
       costingId: cv?.costingId ?? null,
     };
   }
@@ -2481,6 +2486,7 @@ export class QuotationsService {
     tx: Prisma.TransactionClient,
     refs: {
       enquiryId: string;
+      leadId?: string | null;
       requireOpenEnquiry: boolean;
       customerIds: Array<string | null | undefined>;
       currencyIds: string[];
@@ -2496,9 +2502,32 @@ export class QuotationsService {
     taxTypeMap: Map<string, LockedTaxTypeRow>;
   }> {
     // Canonical lock order:
-    // SalesEnquiry -> Customers -> Currencies -> ChargeCodes -> TaxTypes -> DocumentTemplate -> Costings -> CostingVersions (all FOR SHARE)
+    // Lead (when linked) -> SalesEnquiry -> Customers -> Currencies -> ChargeCodes -> TaxTypes -> DocumentTemplate -> Costings -> CostingVersions (all FOR SHARE)
+    if (refs.leadId) {
+      const leadRows = await tx.$queryRaw<
+        Array<{ id: string; status: LeadStatus }>
+      >`
+        SELECT id, status
+        FROM leads
+        WHERE id = ${refs.leadId}::uuid
+        FOR SHARE
+      `;
+      const linkedLead = leadRows[0];
+      if (!linkedLead) {
+        throw new NotFoundException(`Lead ${refs.leadId} not found`);
+      }
+      if (
+        refs.requireOpenEnquiry &&
+        linkedLead.status === LeadStatus.ARCHIVED
+      ) {
+        throw new ConflictException(
+          `Cannot create quotation because linked lead ${refs.leadId} is ARCHIVED`,
+        );
+      }
+    }
+
     const enqRows = await tx.$queryRaw<LockedEnquiryRow[]>`
-      SELECT id, status, enquiry_no, customer_id
+      SELECT id, status, enquiry_no, customer_id, lead_id
       FROM sales_enquiries
       WHERE id = ${refs.enquiryId}::uuid
       FOR SHARE
@@ -2506,6 +2535,11 @@ export class QuotationsService {
     const enq = enqRows[0];
     if (!enq) {
       throw new NotFoundException(`SalesEnquiry ${refs.enquiryId} not found`);
+    }
+    if (enq.lead_id && enq.lead_id !== refs.leadId) {
+      throw new ConflictException(
+        `SalesEnquiry ${refs.enquiryId} lead reference changed concurrently`,
+      );
     }
     if (refs.requireOpenEnquiry && enq.status !== EnquiryStatus.OPEN) {
       throw new ConflictException(

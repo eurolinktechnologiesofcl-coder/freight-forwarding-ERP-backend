@@ -50,6 +50,10 @@ describe('LeadsService', () => {
     salesEnquiry: {
       findUnique: ReturnType<typeof vi.fn>;
       create: ReturnType<typeof vi.fn>;
+      update: ReturnType<typeof vi.fn>;
+    };
+    quotation: {
+      count: ReturnType<typeof vi.fn>;
     };
     auditLog: { create: ReturnType<typeof vi.fn> };
   };
@@ -60,6 +64,9 @@ describe('LeadsService', () => {
       findUnique: ReturnType<typeof vi.fn>;
       findMany: ReturnType<typeof vi.fn>;
       count: ReturnType<typeof vi.fn>;
+    };
+    salesEnquiry: {
+      findUnique: ReturnType<typeof vi.fn>;
     };
     vendor: { findMany: ReturnType<typeof vi.fn> };
     leadEmailLog: {
@@ -93,6 +100,10 @@ describe('LeadsService', () => {
       salesEnquiry: {
         findUnique: vi.fn().mockResolvedValue(null),
         create: vi.fn(),
+        update: vi.fn().mockResolvedValue({}),
+      },
+      quotation: {
+        count: vi.fn().mockResolvedValue(0),
       },
       auditLog: { create: vi.fn().mockResolvedValue({}) },
     };
@@ -105,6 +116,9 @@ describe('LeadsService', () => {
         findUnique: vi.fn().mockResolvedValue(null),
         findMany: vi.fn().mockResolvedValue([]),
         count: vi.fn().mockResolvedValue(0),
+      },
+      salesEnquiry: {
+        findUnique: vi.fn().mockResolvedValue(null),
       },
       vendor: { findMany: vi.fn().mockResolvedValue([]) },
       leadEmailLog: {
@@ -1060,6 +1074,520 @@ describe('LeadsService', () => {
           data: expect.objectContaining({ customerId: null }),
         }),
       );
+    });
+  });
+
+  describe('quotation-based locking, SalesEnquiry sync, and idempotent conversion', () => {
+    const custA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const custB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const updatedAt = new Date('2027-01-02T00:00:00.000Z');
+
+    const makeLockedLeadRow = (overrides: Record<string, unknown> = {}) => ({
+      id: leadId,
+      customer_id: custA,
+      customer_name: 'ABC Trading',
+      contact_person: 'John Doe',
+      contact_email: 'john@example.com',
+      contact_phone: '+96512345678',
+      origin: 'Kochi',
+      destination: 'Kuwait',
+      origin_port_id: null,
+      destination_port_id: null,
+      mode: TransportMode.SEA,
+      incoterm_id: null,
+      cargo_description: 'Initial cargo',
+      commodity_description: 'Spare parts',
+      weight: new Prisma.Decimal(100),
+      package_count: 2,
+      package_dimensions: null,
+      operations_details: null,
+      notes: 'Initial notes',
+      country_id: countryId,
+      state_id: null,
+      city_id: null,
+      status: LeadStatus.NOTIFIED,
+      assigned_to_id: null,
+      sales_person_id: null,
+      sales_person_name: null,
+      updated_at: updatedAt,
+      ...overrides,
+    });
+
+    it('1 & 2. allows editing and archiving a Lead without a SalesEnquiry', async () => {
+      txMock.lead.findUnique.mockResolvedValueOnce({
+        id: leadId,
+        countryId,
+        stateId: null,
+        cityId: null,
+        assignedToId: null,
+        status: LeadStatus.NOTIFIED,
+        updatedAt,
+      });
+      txMock.$queryRaw
+        .mockResolvedValueOnce([{ id: countryId, is_active: true }])
+        .mockResolvedValueOnce([makeLockedLeadRow()]);
+      txMock.quotation.count.mockResolvedValueOnce(0);
+      txMock.lead.update.mockResolvedValueOnce({
+        id: leadId,
+        customerId: custA,
+        customerName: 'ABC Trading',
+        origin: 'Kochi',
+        destination: 'Kuwait',
+        mode: TransportMode.SEA,
+        countryId,
+        stateId: null,
+        cityId: null,
+        status: LeadStatus.NOTIFIED,
+        cargoDescription: 'Updated cargo',
+        enquiry: null,
+      });
+      txMock.salesEnquiry.findUnique.mockResolvedValueOnce(null);
+
+      const edited = await service.updateLead(
+        leadId,
+        { cargoDescription: 'Updated cargo' },
+        actorId,
+      );
+      expect(txMock.salesEnquiry.update).not.toHaveBeenCalled();
+      expect((edited as { hasQuotation?: boolean }).hasQuotation).toBe(false);
+
+      // Archive without SalesEnquiry
+      txMock.$queryRaw.mockResolvedValueOnce([makeLockedLeadRow()]);
+      txMock.quotation.count.mockResolvedValueOnce(0);
+      txMock.lead.update.mockResolvedValueOnce({
+        id: leadId,
+        status: LeadStatus.ARCHIVED,
+        enquiry: null,
+      });
+
+      const archived = await service.archiveLead(leadId, actorId);
+      expect(archived.status).toBe(LeadStatus.ARCHIVED);
+      expect(archived.hasQuotation).toBe(false);
+    });
+
+    it('3 & 4. allows editing a CONVERTED Lead with SalesEnquiry and 0 Quotations and syncs SalesEnquiry fields', async () => {
+      txMock.lead.findUnique.mockResolvedValueOnce({
+        id: leadId,
+        countryId,
+        stateId: null,
+        cityId: null,
+        assignedToId: null,
+        status: LeadStatus.CONVERTED,
+        updatedAt,
+      });
+      txMock.$queryRaw
+        .mockResolvedValueOnce([{ id: countryId, is_active: true }])
+        .mockResolvedValueOnce([
+          makeLockedLeadRow({ status: LeadStatus.CONVERTED }),
+        ]);
+      txMock.quotation.count.mockResolvedValueOnce(0);
+      txMock.lead.update.mockResolvedValueOnce({
+        id: leadId,
+        customerId: custA,
+        customerName: 'ABC Trading',
+        origin: 'Kochi',
+        destination: 'Kuwait',
+        originPortId: null,
+        destinationPortId: null,
+        mode: TransportMode.AIR,
+        incotermId: null,
+        cargoDescription: 'Air priority cargo',
+        commodityDescription: 'Electronics',
+        weight: new Prisma.Decimal(250),
+        packageCount: 5,
+        packageDimensions: null,
+        assignedToId: null,
+        countryId,
+        stateId: null,
+        cityId: null,
+        status: LeadStatus.CONVERTED,
+        enquiry: {
+          id: 'enq-1',
+          enquiryNo: 'ENQ-2027-001',
+          status: 'OPEN',
+          _count: { quotations: 0 },
+        },
+      });
+      txMock.salesEnquiry.findUnique.mockResolvedValueOnce({ id: 'enq-1' });
+
+      const updated = await service.updateLead(
+        leadId,
+        {
+          mode: TransportMode.AIR,
+          cargoDescription: 'Air priority cargo',
+          commodityDescription: 'Electronics',
+          weight: 250,
+          packageCount: 5,
+        },
+        actorId,
+      );
+
+      expect(txMock.quotation.count).toHaveBeenCalledWith({
+        where: { enquiry: { leadId } },
+      });
+      expect(txMock.salesEnquiry.update).toHaveBeenCalledWith({
+        where: { id: 'enq-1' },
+        data: expect.objectContaining({
+          customerId: custA,
+          mode: TransportMode.AIR,
+          cargoDescription: 'Air priority cargo',
+          commodityDescription: 'Electronics',
+          packageCount: 5,
+        }),
+      });
+      expect((updated as { hasQuotation?: boolean }).hasQuotation).toBe(false);
+    });
+
+    it('5 & 6. allows archiving a CONVERTED Lead with SalesEnquiry and 0 Quotations while preserving Rate Requests and Costings', async () => {
+      txMock.$queryRaw.mockResolvedValueOnce([
+        makeLockedLeadRow({ status: LeadStatus.CONVERTED }),
+      ]);
+      txMock.quotation.count.mockResolvedValueOnce(0);
+      txMock.lead.update.mockResolvedValueOnce({
+        id: leadId,
+        status: LeadStatus.ARCHIVED,
+        enquiry: {
+          id: 'enq-1',
+          enquiryNo: 'ENQ-2027-001',
+          status: 'OPEN',
+          _count: { quotations: 0 },
+        },
+      });
+
+      const archived = await service.archiveLead(leadId, actorId);
+      expect(archived.status).toBe(LeadStatus.ARCHIVED);
+      expect(archived.hasQuotation).toBe(false);
+      // Soft-archive only updates Lead status and never deletes SalesEnquiry/RateRequests/Costings
+      expect(txMock.lead.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: leadId },
+          data: { status: LeadStatus.ARCHIVED },
+        }),
+      );
+    });
+
+    it('7, 8, 9, 10 & 11. blocks editing and archiving when a saved Quotation exists (Draft/Won/Lost) and exposes hasQuotation=true', async () => {
+      // Edit blocked when quotation exists (e.g. Draft / Won / Lost)
+      for (let i = 0; i < 3; i += 1) {
+        txMock.lead.findUnique.mockResolvedValueOnce({
+          id: leadId,
+          countryId,
+          stateId: null,
+          cityId: null,
+          assignedToId: null,
+          status: LeadStatus.CONVERTED,
+          updatedAt,
+        });
+        txMock.$queryRaw
+          .mockResolvedValueOnce([{ id: countryId, is_active: true }])
+          .mockResolvedValueOnce([
+            makeLockedLeadRow({ status: LeadStatus.CONVERTED }),
+          ]);
+        txMock.quotation.count.mockResolvedValueOnce(1);
+
+        await expect(
+          service.updateLead(leadId, { notes: 'Should fail' }, actorId),
+        ).rejects.toThrow(ConflictException);
+      }
+
+      // Archive blocked when quotation exists
+      txMock.$queryRaw.mockResolvedValueOnce([
+        makeLockedLeadRow({ status: LeadStatus.CONVERTED }),
+      ]);
+      txMock.quotation.count.mockResolvedValueOnce(1);
+
+      await expect(service.archiveLead(leadId, actorId)).rejects.toThrow(
+        ConflictException,
+      );
+
+      // API response exposes hasQuotation = true when _count.quotations > 0
+      prismaMock.lead.findUnique.mockResolvedValueOnce({
+        id: leadId,
+        enquiry: {
+          id: 'enq-1',
+          enquiryNo: 'ENQ-2027-001',
+          status: 'QUOTED',
+          _count: { quotations: 2 },
+        },
+      });
+      const detail = await service.getLeadById(leadId);
+      expect(detail.hasQuotation).toBe(true);
+    });
+
+    it('12. blocks editing and converting an ARCHIVED Lead', async () => {
+      txMock.lead.findUnique.mockResolvedValueOnce({
+        id: leadId,
+        countryId,
+        stateId: null,
+        cityId: null,
+        assignedToId: null,
+        status: LeadStatus.ARCHIVED,
+        updatedAt,
+      });
+      txMock.$queryRaw
+        .mockResolvedValueOnce([{ id: countryId, is_active: true }])
+        .mockResolvedValueOnce([
+          makeLockedLeadRow({ status: LeadStatus.ARCHIVED }),
+        ]);
+
+      await expect(
+        service.updateLead(leadId, { notes: 'Should fail' }, actorId),
+      ).rejects.toThrow(ConflictException);
+
+      txMock.$queryRaw.mockResolvedValueOnce([
+        makeLockedLeadRow({ status: LeadStatus.ARCHIVED }),
+      ]);
+      await expect(
+        service.convertToEnquiry(leadId, { enquiryNo: 'ENQ-2027-999' }, actorId),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('13 & 14. reuses existing SalesEnquiry on repeated and concurrent conversion attempts', async () => {
+      // Repeated conversion reuses existing SalesEnquiry
+      txMock.$queryRaw.mockResolvedValueOnce([
+        makeLockedLeadRow({ status: LeadStatus.CONVERTED }),
+      ]);
+      txMock.salesEnquiry.findUnique.mockResolvedValueOnce({
+        id: 'enq-existing',
+        enquiryNo: 'ENQ-2027-001',
+        leadId,
+      });
+
+      const reused = await service.convertToEnquiry(
+        leadId,
+        { enquiryNo: 'ENQ-2027-NEW' },
+        actorId,
+      );
+      expect(reused.id).toBe('enq-existing');
+      expect(txMock.salesEnquiry.create).not.toHaveBeenCalled();
+
+      // Concurrent P2002 unique-constraint race returns the winning SalesEnquiry
+      txMock.$queryRaw.mockResolvedValueOnce([
+        makeLockedLeadRow({ status: LeadStatus.NOTIFIED }),
+      ]);
+      txMock.salesEnquiry.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(null);
+      txMock.salesEnquiry.create.mockRejectedValueOnce(
+        new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+          code: 'P2002',
+          clientVersion: '6.19.3',
+        }),
+      );
+      prismaMock.salesEnquiry.findUnique.mockResolvedValueOnce({
+        id: 'enq-concurrent',
+        enquiryNo: 'ENQ-2027-WIN',
+        leadId,
+      });
+      prismaMock.lead.findUnique.mockResolvedValueOnce({
+        status: LeadStatus.CONVERTED,
+        customerId: custA,
+      });
+
+      const concurrent = await service.convertToEnquiry(
+        leadId,
+        { enquiryNo: 'ENQ-2027-RACE' },
+        actorId,
+      );
+      expect(concurrent.id).toBe('enq-concurrent');
+    });
+
+    it('15. preserves customerId reassignment block when SalesEnquiry exists without Quotation', async () => {
+      txMock.lead.findUnique.mockResolvedValueOnce({
+        id: leadId,
+        countryId,
+        stateId: null,
+        cityId: null,
+        assignedToId: null,
+        status: LeadStatus.CONVERTED,
+        updatedAt,
+      });
+      txMock.$queryRaw
+        .mockResolvedValueOnce([{ id: countryId, is_active: true }])
+        .mockResolvedValueOnce([
+          makeLockedLeadRow({ status: LeadStatus.CONVERTED }),
+        ]);
+      txMock.quotation.count.mockResolvedValueOnce(0);
+      txMock.salesEnquiry.findUnique.mockResolvedValueOnce({ id: 'enq-1' });
+
+      await expect(
+        service.updateLead(leadId, { customerId: custB }, actorId),
+      ).rejects.toThrow(ConflictException);
+    });
+  });
+
+  describe('canonical lock ordering: Lead -> SalesEnquiry -> Quotation check', () => {
+    const updatedAt = new Date('2027-01-02T00:00:00.000Z');
+    const lockedLead = {
+      id: leadId,
+      customer_id: null,
+      customer_name: 'ABC Trading',
+      contact_person: null,
+      contact_email: null,
+      contact_phone: null,
+      origin: 'Kochi',
+      destination: 'Kuwait',
+      origin_port_id: null,
+      destination_port_id: null,
+      mode: TransportMode.SEA,
+      incoterm_id: null,
+      cargo_description: null,
+      commodity_description: null,
+      weight: null,
+      package_count: null,
+      package_dimensions: null,
+      operations_details: null,
+      notes: null,
+      country_id: countryId,
+      state_id: null,
+      city_id: null,
+      status: LeadStatus.CONVERTED,
+      assigned_to_id: null,
+      sales_person_id: null,
+      sales_person_name: null,
+      updated_at: updatedAt,
+    };
+
+    const getSqlText = (callArg: unknown): string => {
+      if (Array.isArray(callArg)) {
+        return callArg.join(' ');
+      }
+      if (
+        callArg &&
+        typeof callArg === 'object' &&
+        'strings' in callArg &&
+        Array.isArray((callArg as { strings: unknown }).strings)
+      ) {
+        return (callArg as { strings: string[] }).strings.join(' ');
+      }
+      return String(callArg);
+    };
+
+    it('4. updateLead locks Lead FOR UPDATE before SalesEnquiry FOR UPDATE before quotation.count', async () => {
+      const events: string[] = [];
+      txMock.lead.findUnique.mockResolvedValueOnce({
+        id: leadId,
+        countryId,
+        stateId: null,
+        cityId: null,
+        assignedToId: null,
+        status: LeadStatus.CONVERTED,
+        updatedAt,
+      });
+      txMock.$queryRaw.mockImplementation(async (arg: unknown) => {
+        const sql = getSqlText(arg);
+        if (sql.includes('FROM countries')) {
+          return [{ id: countryId, is_active: true }];
+        }
+        if (sql.includes('FROM leads')) {
+          events.push('lock_lead');
+          return [lockedLead];
+        }
+        if (sql.includes('FROM sales_enquiries')) {
+          events.push('lock_sales_enquiry');
+          return [{ id: 'enq-1' }];
+        }
+        return [];
+      });
+      txMock.quotation.count.mockImplementationOnce(async () => {
+        events.push('check_quotation');
+        return 0;
+      });
+      txMock.lead.update.mockResolvedValueOnce({
+        id: leadId,
+        customerId: null,
+        customerName: 'ABC Trading',
+        origin: 'Kochi',
+        destination: 'Kuwait',
+        mode: TransportMode.SEA,
+        countryId,
+        stateId: null,
+        cityId: null,
+        status: LeadStatus.CONVERTED,
+        notes: 'Updated',
+        enquiry: {
+          id: 'enq-1',
+          enquiryNo: 'ENQ-1',
+          status: 'OPEN',
+          _count: { quotations: 0 },
+        },
+      });
+      txMock.salesEnquiry.findUnique.mockResolvedValueOnce({ id: 'enq-1' });
+
+      await service.updateLead(leadId, { notes: 'Updated' }, actorId);
+      expect(events).toEqual([
+        'lock_lead',
+        'lock_sales_enquiry',
+        'check_quotation',
+      ]);
+    });
+
+    it('5. assignLead locks Lead FOR UPDATE before SalesEnquiry FOR UPDATE before quotation.count', async () => {
+      const events: string[] = [];
+      txMock.$queryRaw.mockImplementation(async (arg: unknown) => {
+        const sql = getSqlText(arg);
+        if (sql.includes('FROM users')) {
+          return [{ id: actorId, is_active: true }];
+        }
+        if (sql.includes('FROM leads')) {
+          events.push('lock_lead');
+          return [lockedLead];
+        }
+        if (sql.includes('FROM sales_enquiries')) {
+          events.push('lock_sales_enquiry');
+          return [{ id: 'enq-1' }];
+        }
+        return [];
+      });
+      txMock.quotation.count.mockImplementationOnce(async () => {
+        events.push('check_quotation');
+        return 0;
+      });
+      txMock.lead.update.mockResolvedValueOnce({
+        id: leadId,
+        assignedToId: actorId,
+        enquiry: null,
+      });
+      txMock.salesEnquiry.findUnique.mockResolvedValueOnce({ id: 'enq-1' });
+
+      await service.assignLead(leadId, { assignedToId: actorId }, actorId);
+      expect(events).toEqual([
+        'lock_lead',
+        'lock_sales_enquiry',
+        'check_quotation',
+      ]);
+    });
+
+    it('6. archiveLead locks Lead FOR UPDATE before SalesEnquiry FOR UPDATE before quotation.count', async () => {
+      const events: string[] = [];
+      txMock.$queryRaw.mockImplementation(async (arg: unknown) => {
+        const sql = getSqlText(arg);
+        if (sql.includes('FROM leads')) {
+          events.push('lock_lead');
+          return [lockedLead];
+        }
+        if (sql.includes('FROM sales_enquiries')) {
+          events.push('lock_sales_enquiry');
+          return [{ id: 'enq-1' }];
+        }
+        return [];
+      });
+      txMock.quotation.count.mockImplementationOnce(async () => {
+        events.push('check_quotation');
+        return 0;
+      });
+      txMock.lead.update.mockResolvedValueOnce({
+        id: leadId,
+        status: LeadStatus.ARCHIVED,
+        enquiry: null,
+      });
+
+      await service.archiveLead(leadId, actorId);
+      expect(events).toEqual([
+        'lock_lead',
+        'lock_sales_enquiry',
+        'check_quotation',
+      ]);
     });
   });
 });

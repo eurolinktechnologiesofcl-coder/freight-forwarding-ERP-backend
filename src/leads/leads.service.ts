@@ -175,7 +175,12 @@ const LEAD_SELECT = {
     select: { id: true, code: true, name: true, isActive: true },
   },
   enquiry: {
-    select: { id: true, enquiryNo: true, status: true },
+    select: {
+      id: true,
+      enquiryNo: true,
+      status: true,
+      _count: { select: { quotations: true } },
+    },
   },
 } satisfies Prisma.LeadSelect;
 
@@ -526,6 +531,58 @@ export class LeadsService {
     };
   }
 
+  private formatLeadResponse<
+    T extends {
+      enquiry?: {
+        id: string;
+        enquiryNo: string;
+        status: unknown;
+        _count?: { quotations: number };
+      } | null;
+    },
+  >(lead: T) {
+    const quotationCount = lead.enquiry?._count?.quotations ?? 0;
+    const enquiry = lead.enquiry
+      ? {
+          id: lead.enquiry.id,
+          enquiryNo: lead.enquiry.enquiryNo,
+          status: lead.enquiry.status,
+        }
+      : lead.enquiry;
+    return {
+      ...lead,
+      ...(enquiry !== undefined ? { enquiry } : {}),
+      hasQuotation: quotationCount > 0,
+    };
+  }
+
+  private async lockLinkedEnquiryForUpdateInTx(
+    tx: Prisma.TransactionClient,
+    leadId: string,
+  ): Promise<string | null> {
+    const rows = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id
+      FROM sales_enquiries
+      WHERE lead_id = ${leadId}::uuid
+      FOR UPDATE
+    `;
+    return rows[0]?.id ?? null;
+  }
+
+  private async hasLinkedQuotationInTx(
+    tx: Prisma.TransactionClient,
+    leadId: string,
+  ): Promise<boolean> {
+    const count = await tx.quotation.count({
+      where: {
+        enquiry: {
+          leadId,
+        },
+      },
+    });
+    return count > 0;
+  }
+
   async listLeads(query: ListLeadsQueryDto): Promise<PaginatedResult<unknown>> {
     const page = query.page ?? 1;
     const limit = query.limit ?? 50;
@@ -563,7 +620,7 @@ export class LeadsService {
     ]);
 
     return {
-      data,
+      data: data.map((lead) => this.formatLeadResponse(lead)),
       meta: {
         page,
         limit,
@@ -581,7 +638,7 @@ export class LeadsService {
     if (!lead) {
       throw new NotFoundException(`Lead ${id} not found`);
     }
-    return lead;
+    return this.formatLeadResponse(lead);
   }
 
   async updateLead(id: string, dto: UpdateLeadDto, actorId: string) {
@@ -632,12 +689,16 @@ export class LeadsService {
         throw new ConflictException(`Lead ${id} changed concurrently`);
       }
 
-      if (
-        locked.status === LeadStatus.CONVERTED ||
-        locked.status === LeadStatus.ARCHIVED
-      ) {
+      if (locked.status === LeadStatus.ARCHIVED) {
         throw new ConflictException(
           `Cannot update lead ${id} in terminal status ${locked.status}`,
+        );
+      }
+
+      await this.lockLinkedEnquiryForUpdateInTx(tx, id);
+      if (await this.hasLinkedQuotationInTx(tx, id)) {
+        throw new ConflictException(
+          `Cannot update lead ${id} because a quotation already exists`,
         );
       }
 
@@ -905,6 +966,32 @@ export class LeadsService {
         select: LEAD_SELECT,
       });
 
+      const linkedEnquiry = await tx.salesEnquiry.findUnique({
+        where: { leadId: id },
+        select: { id: true },
+      });
+      if (linkedEnquiry) {
+        await tx.salesEnquiry.update({
+          where: { id: linkedEnquiry.id },
+          data: {
+            customerId: updated.customerId,
+            originPortId: updated.originPortId,
+            destinationPortId: updated.destinationPortId,
+            mode: updated.mode,
+            incotermId: updated.incotermId,
+            cargoDescription: updated.cargoDescription,
+            commodityDescription: updated.commodityDescription,
+            weight: updated.weight,
+            packageCount: updated.packageCount,
+            packageDimensions:
+              updated.packageDimensions === null
+                ? Prisma.JsonNull
+                : (updated.packageDimensions as Prisma.InputJsonValue),
+            assignedToId: updated.assignedToId,
+          },
+        });
+      }
+
       await this.writeAuditLog(tx, actorId, 'LEAD_UPDATED', {
         entityType: 'Lead',
         entityId: updated.id,
@@ -984,7 +1071,7 @@ export class LeadsService {
     });
 
     if (stage1.claims.length === 0) {
-      return stage1.lead;
+      return this.formatLeadResponse(stage1.lead);
     }
 
     const dispatchSummary = await this.executeAndRecordDispatches(
@@ -1010,20 +1097,24 @@ export class LeadsService {
       }
 
       const locked = await this.lockLeadForUpdate(tx, id);
-      if (
-        locked.status === LeadStatus.CONVERTED ||
-        locked.status === LeadStatus.ARCHIVED
-      ) {
+      if (locked.status === LeadStatus.ARCHIVED) {
         throw new ConflictException(
           `Cannot assign lead ${id} in terminal status ${locked.status}`,
         );
       }
+      await this.lockLinkedEnquiryForUpdateInTx(tx, id);
+      if (await this.hasLinkedQuotationInTx(tx, id)) {
+        throw new ConflictException(
+          `Cannot assign lead ${id} because a quotation already exists`,
+        );
+      }
 
       if (locked.assigned_to_id === dto.assignedToId) {
-        return tx.lead.findUniqueOrThrow({
+        const unchanged = await tx.lead.findUniqueOrThrow({
           where: { id },
           select: LEAD_SELECT,
         });
+        return this.formatLeadResponse(unchanged);
       }
 
       const updated = await tx.lead.update({
@@ -1032,6 +1123,17 @@ export class LeadsService {
         select: LEAD_SELECT,
       });
 
+      const linkedEnquiry = await tx.salesEnquiry.findUnique({
+        where: { leadId: id },
+        select: { id: true },
+      });
+      if (linkedEnquiry) {
+        await tx.salesEnquiry.update({
+          where: { id: linkedEnquiry.id },
+          data: { assignedToId: updated.assignedToId },
+        });
+      }
+
       await this.writeAuditLog(tx, actorId, 'LEAD_ASSIGNED', {
         entityType: 'Lead',
         entityId: updated.id,
@@ -1039,7 +1141,7 @@ export class LeadsService {
         after: { assignedToId: updated.assignedToId },
       });
 
-      return updated;
+      return this.formatLeadResponse(updated);
     });
   }
 
@@ -1049,9 +1151,10 @@ export class LeadsService {
       if (locked.status === LeadStatus.ARCHIVED) {
         throw new ConflictException(`Lead ${id} is already archived`);
       }
-      if (locked.status === LeadStatus.CONVERTED) {
+      await this.lockLinkedEnquiryForUpdateInTx(tx, id);
+      if (await this.hasLinkedQuotationInTx(tx, id)) {
         throw new ConflictException(
-          `Cannot archive lead ${id} because it is already converted`,
+          `Cannot archive lead ${id} because a quotation already exists`,
         );
       }
 
@@ -1068,7 +1171,7 @@ export class LeadsService {
         after: { status: LeadStatus.ARCHIVED },
       });
 
-      return archived;
+      return this.formatLeadResponse(archived);
     });
   }
 
@@ -1342,9 +1445,6 @@ export class LeadsService {
             `Lead ${id} is linked to customer ${lead.customer_id} and cannot be converted with customer ${dto.customerId}`,
           );
         }
-        if (lead.status === LeadStatus.CONVERTED) {
-          throw new ConflictException(`Lead ${id} is already converted`);
-        }
         if (lead.status === LeadStatus.ARCHIVED) {
           throw new ConflictException(
             `Cannot convert archived lead ${id}`,
@@ -1353,12 +1453,19 @@ export class LeadsService {
 
         const existingEnquiry = await tx.salesEnquiry.findUnique({
           where: { leadId: id },
-          select: { id: true },
         });
         if (existingEnquiry) {
-          throw new ConflictException(
-            `Lead ${id} already has a linked SalesEnquiry`,
-          );
+          if (lead.status !== LeadStatus.CONVERTED) {
+            await tx.lead.update({
+              where: { id },
+              data: { status: LeadStatus.CONVERTED },
+            });
+          }
+          return existingEnquiry;
+        }
+
+        if (lead.status === LeadStatus.CONVERTED) {
+          throw new ConflictException(`Lead ${id} is already converted`);
         }
 
         const duplicateNo = await tx.salesEnquiry.findUnique({
@@ -1417,6 +1524,28 @@ export class LeadsService {
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === 'P2002'
       ) {
+        const existingEnquiry = await this.prisma.salesEnquiry.findUnique({
+          where: { leadId: id },
+        });
+        if (existingEnquiry) {
+          const currentLead = await this.prisma.lead.findUnique({
+            where: { id },
+            select: { status: true, customerId: true },
+          });
+          if (currentLead?.status === LeadStatus.ARCHIVED) {
+            throw new ConflictException(`Cannot convert archived lead ${id}`);
+          }
+          if (
+            currentLead?.customerId &&
+            dto.customerId &&
+            dto.customerId !== currentLead.customerId
+          ) {
+            throw new ConflictException(
+              `Lead ${id} is linked to customer ${currentLead.customerId} and cannot be converted with customer ${dto.customerId}`,
+            );
+          }
+          return existingEnquiry;
+        }
         throw new ConflictException(
           `Lead ${id} or enquiryNo ${enquiryNo} conflicts with an existing SalesEnquiry`,
         );

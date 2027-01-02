@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import {
   EnquiryStatus,
+  LeadStatus,
   Prisma,
   QuotationStatus,
   QuotationVersionStatus,
@@ -673,5 +674,215 @@ describe('QuotationsService Unit', () => {
         }),
       }),
     );
+  });
+
+  describe('archived Lead protection and Lead -> SalesEnquiry lock ordering', () => {
+    const leadId = '88888888-8888-4888-8888-888888888888';
+
+    const getSqlText = (callArg: unknown): string => {
+      if (Array.isArray(callArg)) {
+        return callArg.join(' ');
+      }
+      if (
+        callArg &&
+        typeof callArg === 'object' &&
+        'strings' in callArg &&
+        Array.isArray((callArg as { strings: unknown }).strings)
+      ) {
+        return (callArg as { strings: string[] }).strings.join(' ');
+      }
+      return String(callArg);
+    };
+
+    it('1. rejects quotation creation when linked Lead is ARCHIVED and locks Lead before SalesEnquiry', async () => {
+      const lockOrder: string[] = [];
+      prismaMock.salesEnquiry.findUnique.mockResolvedValueOnce({
+        customerId: null,
+        leadId,
+      });
+      txMock.$queryRaw.mockImplementation(async (arg: unknown) => {
+        const sql = getSqlText(arg);
+        if (sql.includes('FROM leads')) {
+          lockOrder.push('lock_lead');
+          return [{ id: leadId, status: LeadStatus.ARCHIVED }];
+        }
+        if (sql.includes('FROM sales_enquiries')) {
+          lockOrder.push('lock_sales_enquiry');
+          return [
+            {
+              id: enquiryId,
+              status: EnquiryStatus.OPEN,
+              enquiry_no: 'ENQ-001',
+              customer_id: null,
+              lead_id: leadId,
+            },
+          ];
+        }
+        return [];
+      });
+
+      await expect(
+        service.createQuotation(
+          {
+            quotationNo: 'QUO-ARCH-001',
+            enquiryId,
+            currencyId,
+            validUntil: '2027-02-01',
+            lines: [
+              {
+                lineNo: 1,
+                chargeCodeId,
+                quantity: 1,
+                unitPrice: 100,
+              },
+            ],
+          },
+          actorId,
+        ),
+      ).rejects.toThrow(ConflictException);
+
+      expect(lockOrder).toEqual(['lock_lead']);
+      expect(txMock.quotation.create).not.toHaveBeenCalled();
+    });
+
+    it('2. allows quotation creation for active Lead with OPEN SalesEnquiry and locks Lead before SalesEnquiry', async () => {
+      const lockOrder: string[] = [];
+      prismaMock.salesEnquiry.findUnique.mockResolvedValueOnce({
+        customerId: null,
+        leadId,
+      });
+      txMock.$queryRaw.mockImplementation(async (arg: unknown) => {
+        const sql = getSqlText(arg);
+        if (sql.includes('FROM leads')) {
+          lockOrder.push('lock_lead');
+          return [{ id: leadId, status: LeadStatus.CONVERTED }];
+        }
+        if (sql.includes('FROM sales_enquiries')) {
+          lockOrder.push('lock_sales_enquiry');
+          return [
+            {
+              id: enquiryId,
+              status: EnquiryStatus.OPEN,
+              enquiry_no: 'ENQ-001',
+              customer_id: null,
+              lead_id: leadId,
+            },
+          ];
+        }
+        if (sql.includes('FROM currencies')) {
+          return [
+            {
+              id: currencyId,
+              code: 'KWD',
+              decimal_places: 3,
+              is_base: true,
+              is_active: true,
+            },
+          ];
+        }
+        if (sql.includes('FROM charge_codes')) {
+          return [{ id: chargeCodeId, is_active: true }];
+        }
+        return [];
+      });
+      (txMock as Record<string, unknown>).salesEnquiry = {
+        findUnique: vi.fn().mockResolvedValue({
+          mode: 'SEA',
+          lead: { operationsDetails: null },
+        }),
+        update: vi.fn().mockResolvedValue({ id: enquiryId }),
+      };
+
+      await service.createQuotation(
+        {
+          quotationNo: 'QUO-ACT-001',
+          enquiryId,
+          currencyId,
+          validUntil: '2027-02-01',
+          lines: [
+            {
+              lineNo: 1,
+              chargeCodeId,
+              quantity: 1,
+              unitPrice: 250,
+            },
+          ],
+        },
+        actorId,
+      );
+
+      expect(lockOrder).toEqual(['lock_lead', 'lock_sales_enquiry']);
+      expect(txMock.quotation.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('3. allows quotation creation for SalesEnquiry without a linked Lead', async () => {
+      const lockOrder: string[] = [];
+      prismaMock.salesEnquiry.findUnique.mockResolvedValueOnce({
+        customerId: null,
+        leadId: null,
+      });
+      txMock.$queryRaw.mockImplementation(async (arg: unknown) => {
+        const sql = getSqlText(arg);
+        if (sql.includes('FROM leads')) {
+          lockOrder.push('lock_lead');
+          return [];
+        }
+        if (sql.includes('FROM sales_enquiries')) {
+          lockOrder.push('lock_sales_enquiry');
+          return [
+            {
+              id: enquiryId,
+              status: EnquiryStatus.OPEN,
+              enquiry_no: 'ENQ-NOLEAD',
+              customer_id: null,
+              lead_id: null,
+            },
+          ];
+        }
+        if (sql.includes('FROM currencies')) {
+          return [
+            {
+              id: currencyId,
+              code: 'KWD',
+              decimal_places: 3,
+              is_base: true,
+              is_active: true,
+            },
+          ];
+        }
+        if (sql.includes('FROM charge_codes')) {
+          return [{ id: chargeCodeId, is_active: true }];
+        }
+        return [];
+      });
+      (txMock as Record<string, unknown>).salesEnquiry = {
+        findUnique: vi.fn().mockResolvedValue({
+          mode: 'AIR',
+          lead: null,
+        }),
+        update: vi.fn().mockResolvedValue({ id: enquiryId }),
+      };
+
+      await service.createQuotation(
+        {
+          quotationNo: 'QUO-NOLEAD-001',
+          enquiryId,
+          currencyId,
+          validUntil: '2027-02-01',
+          lines: [
+            {
+              lineNo: 1,
+              chargeCodeId,
+              quantity: 1,
+              unitPrice: 150,
+            },
+          ],
+        },
+        actorId,
+      );
+
+      expect(lockOrder).toEqual(['lock_sales_enquiry']);
+      expect(txMock.quotation.create).toHaveBeenCalledTimes(1);
+    });
   });
 });
